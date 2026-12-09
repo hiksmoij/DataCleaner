@@ -8,3 +8,10 @@ __pycache__/
 /data/
 /.streamlit/secrets.toml
 /.env
+
+# Browser build and private customer-service state
+/browser/dist/
+**/node_modules/
+/clients/.wrangler/
+/clients/.dev.vars*
+/clients/.env*

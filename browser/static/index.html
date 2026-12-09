@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="description" content="Oczyść pliki CSV i XLSX bezpośrednio w przeglądarce.">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+  <title>DataCleaner</title>
+</head>
+<body>
+  <header class="masthead">
+    <span class="brand">DataCleaner</span>
+    <a class="source" href="https://github.com/hiksmoij/DataCleaner" rel="noreferrer">Kod projektu <span aria-hidden="true">↗</span></a>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="title">
+      <div>
+        <h1 id="title">Uporządkuj CSV i&nbsp;Excel</h1>
+        <p>Porównaj dane przed i po czyszczeniu. Pobierz wynik jako osobny plik.</p>
+      </div>
+      <aside class="privacy" aria-label="Prywatność">
+        <strong>Pliki zostają na urządzeniu</strong>
+        <p>Przeglądarka przetwarza je w pamięci, także offline po otwarciu strony.</p>
+        <p>Hosting może rejestrować zwykłe odwiedziny. Logowanie w strefie klientów wymaga danych konta.</p>
+      </aside>
+    </section>
+
+    <section class="card input-section" aria-labelledby="input-title">
+      <div id="drop-zone" class="drop-zone">
+        <h2 id="input-title">Wybierz dane</h2>
+        <p>Przeciągnij jeden plik CSV lub XLSX. Limit to 5 MB.</p>
+        <div class="actions">
+          <button type="button" class="primary" id="choose">Wybierz plik</button>
+          <button type="button" id="sample">Użyj przykładu</button>
+          <input type="file" id="file" aria-label="Wybierz plik CSV lub XLSX" accept=".csv,.xlsx" hidden>
+        </div>
+      </div>
+      <div id="source-settings" class="source-settings" hidden>
+        <span id="file-name"></span>
+        <label id="sheet-field" hidden>Arkusz <select id="sheet"></select></label>
+        <button type="button" id="clear" class="quiet">Wyczyść</button>
+      </div>
+      <p class="status" id="status" role="status"></p>
+      <p class="error" id="error" role="alert"></p>
+      <noscript>Włącz JavaScript, aby przeglądarka mogła odczytać plik.</noscript>
+    </section>
+
+    <section class="results" id="results" aria-labelledby="results-title" hidden>
+      <div class="card options">
+        <h2 id="results-title">Reguły czyszczenia</h2>
+        <fieldset id="rules">
+          <legend class="sr-only">Wybierz operacje</legend>
+          <label><input id="trim" type="checkbox" checked> Przytnij spacje</label>
+          <label><input id="empty" type="checkbox" checked> Usuń puste wiersze</label>
+          <label><input id="duplicates" type="checkbox" checked> Usuń dokładne duplikaty</label>
+        </fieldset>
+      </div>
+      <div class="metrics" aria-label="Wynik czyszczenia" aria-live="polite">
+        <div class="card metric"><span>Wiersze przed i po</span><strong id="row-total"></strong></div>
+        <div class="card metric"><span>Wiersze zmienione lub usunięte</span><strong id="change-total"></strong></div>
+        <div class="card metric"><span>Usunięte wiersze</span><strong id="removed-total"></strong><small id="removals"></small></div>
+        <div class="card metric"><span>Wiersze po przycięciu</span><strong id="trim-total"></strong></div>
+      </div>
+      <div class="card preview">
+        <div class="preview-head">
+          <h2>Podgląd</h2>
+          <div class="actions" aria-label="Widok tabeli">
+            <button type="button" id="view-cleaned" aria-pressed="true">Wynik</button>
+            <button type="button" id="view-original" aria-pressed="false">Oryginał</button>
+          </div>
+        </div>
+        <p class="note" id="preview-size"></p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Podgląd danych">
+          <table>
+            <thead id="table-head"></thead>
+            <tbody id="table-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card export">
+        <div>
+          <h2>Pobierz wynik</h2>
+          <p>CSV zapisuje tekst przypominający formułę z apostrofem. XLSX zapisuje go jako tekst.</p>
+        </div>
+        <div class="actions">
+          <button type="button" id="download-csv" class="primary">Pobierz CSV</button>
+          <button type="button" id="download-xlsx">Pobierz XLSX</button>
+        </div>
+        <p class="error" id="export-error" role="alert"></p>
+      </div>
+    </section>
+  </main>
+  <footer><a class="source" href="./licenses.txt">Licencje bibliotek</a></footer>
+</body>
+</html>

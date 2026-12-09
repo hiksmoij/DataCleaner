@@ -1,0 +1,20 @@
+{
+  "name": "datacleaner-browser",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/cleaner.test.js",
+    "test:browser": "node --test test/browser.test.js"
+  },
+  "dependencies": {
+    "fflate": "0.8.4",
+    "papaparse": "5.7.1",
+    "xlsx": "file:vendor/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.65.2"
+  }
+}

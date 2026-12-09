@@ -1,11 +1,16 @@
 # DataCleaner
 
-[![Open the live DataCleaner demo](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://datacleanerhiksmoij.streamlit.app/)
+[![Open the Streamlit portfolio demo](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://datacleanerhiksmoij.streamlit.app/)
 [![CI](https://github.com/hiksmoij/DataCleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/hiksmoij/DataCleaner/actions/workflows/ci.yml)
 
-DataCleaner is a Streamlit app for reviewing and cleaning CSV and Excel files. Choose the cleaning rules, compare the original and cleaned tables, and download a separate copy.
+DataCleaner cleans CSV and XLSX files and exports a separate copy.
+
+- The [browser edition](browser/README.md) runs without accounts. It uses bundled libraries and processes files in memory on the device, including while offline after opening the page.
+- The [Streamlit portfolio demo](https://datacleanerhiksmoij.streamlit.app/) demonstrates the Python version. Its hosted version sends uploads to that server.
 
 [Portfolio case study](CASE_STUDY.md) · [Sample input](examples/beats.csv) · [Sample export](examples/beats_cleaned.csv)
+
+## Streamlit portfolio demo
 
 ![DataCleaner showing the sample beat catalog, before-and-after metrics, and cleaned preview](docs/screenshots/demo.png)
 
