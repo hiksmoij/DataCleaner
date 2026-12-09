@@ -9,7 +9,9 @@ const dateFormat = new Intl.DateTimeFormat("pl-PL", { dateStyle: "medium", timeS
 let accounts = [];
 
 function describe({ status, expiresAt }) {
-  return labels[status] + (expiresAt ? " · ważność: " + dateFormat.format(expiresAt) : "");
+  const term = expiresAt ? " · ważność: " + dateFormat.format(expiresAt) :
+    status === "active" ? " · bezterminowo" : "";
+  return labels[status] + term;
 }
 
 async function request(path, method = "GET", data, raw = false) {
@@ -50,6 +52,12 @@ function updateSelection() {
   byId("assign").querySelector("button[type=submit]").disabled = !account;
   byId("revoke").disabled = !account || account.license.status !== "active";
   byId("rotate").disabled = !account;
+  const grant = account?.grants?.[byId("grant-product").value];
+  byId("grant-state").textContent = grant ? describe(grant) : labels.unassigned;
+  byId("grant-product").disabled = !account;
+  byId("grant-expiry").disabled = !account;
+  byId("product-access").querySelector("button[type=submit]").disabled = !account;
+  byId("grant-revoke").disabled = grant?.status !== "active";
 }
 
 async function loadAccounts(preselect = byId("account-select").value) {
@@ -116,6 +124,7 @@ byId("sign-out").addEventListener("click", () => perform(async () => {
 }));
 byId("hide-code").addEventListener("click", hideCode);
 byId("account-select").addEventListener("change", updateSelection);
+byId("grant-product").addEventListener("change", updateSelection);
 
 byId("create-account").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -147,6 +156,27 @@ byId("revoke").addEventListener("click", () => perform(async () => {
   await request("admin/license", "DELETE", { accountId });
   await loadAccounts(accountId);
   byId("notice").textContent = "Cofnięto licencję.";
+}));
+
+byId("product-access").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const accountId = selectedAccount()?.id;
+  const product = byId("grant-product").value;
+  const value = byId("grant-expiry").value;
+  const expiresAt = value ? new Date(value).getTime() : null;
+  perform(async () => {
+    await request("admin/product-access", "PUT", { accountId, product, expiresAt });
+    await loadAccounts(accountId);
+    byId("notice").textContent = "Przyznano dostęp do produktu.";
+  });
+});
+
+byId("grant-revoke").addEventListener("click", () => perform(async () => {
+  const accountId = selectedAccount()?.id;
+  const product = byId("grant-product").value;
+  await request("admin/product-access", "DELETE", { accountId, product });
+  await loadAccounts(accountId);
+  byId("notice").textContent = "Cofnięto dostęp do produktu.";
 }));
 
 byId("rotate").addEventListener("click", () => perform(async () => {

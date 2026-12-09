@@ -1,6 +1,9 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
 import { wrangler } from "./wrangler-cli.mjs";
 
+await access(new URL("./public/invoice/workspace/app.js", import.meta.url)).catch(() => {
+  throw new Error("Stage the tested Invoice Extractor build from its repository before deploying the portal.");
+});
 const identity = JSON.parse(wrangler(["whoami", "--json"], { capture: true }));
 if (!identity.loggedIn || identity.accounts.length !== 1) {
   throw new Error("Sign in to one Cloudflare account with Wrangler before deploying.");
@@ -69,8 +72,11 @@ for (const binding of deployment.d1_databases) {
 }
 await writeFile(configUrl, JSON.stringify(deployment, null, 2) + "\n");
 
+const migrations = ["d1", "migrations", "apply", "DB", "--remote", "--config", config];
+const existingDatabase = deployment.d1_databases.some(({ binding, database_id }) => binding === "DB" && database_id);
+if (existingDatabase) wrangler(migrations, { accountId });
 wrangler(["deploy", "--config", config], { accountId });
-wrangler(["d1", "migrations", "apply", "DB", "--remote", "--config", config], { accountId });
+if (!existingDatabase) wrangler(migrations, { accountId });
 
 const url = "https://datacleaner-clients." + domain.subdomain + ".workers.dev/";
 const deadline = Date.now() + 120_000;

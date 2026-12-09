@@ -8,7 +8,7 @@
     "predev": "npm run build",
     "dev": "wrangler dev --local",
     "pretest": "npm run build",
-    "test": "node --test test/portal.test.js",
+    "test": "node --test test/billing.test.js test/portal.test.js",
     "predeploy": "npm run build",
     "deploy": "node deploy.mjs",
     "admin": "node create-admin.mjs"

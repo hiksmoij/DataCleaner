@@ -117,6 +117,7 @@ test("active clients can clean multiple files and revocation blocks the next fil
   assert.equal((await customer.request.get(api("admin/accounts"))).status(), 403);
   assert.equal((await customer.request.get(api("license/download"))).status(), 403);
   assert.equal((await customer.request.get(api("cleaner/authorize"))).status(), 403);
+  assert.equal((await customer.request.get(api("invoice/authorize"))).status(), 403);
 
   const expiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
   await adminPage.locator("#expiry").fill(expiry);
@@ -124,6 +125,7 @@ test("active clients can clean multiple files and revocation blocks the next fil
   await adminPage.getByRole("status").filter({ hasText: "Zapisano licencję." }).waitFor();
   await customerPage.reload();
   await customerPage.locator("#license-state").filter({ hasText: "Aktywna" }).waitFor();
+  assert.deepEqual(await (await customer.request.get(api("invoice/authorize"))).json(), { dataCleaner: true });
   const [file] = await Promise.all([
     customerPage.waitForEvent("download"),
     customerPage.getByRole("button", { name: "Pobierz potwierdzenie licencji" }).click(),
@@ -172,6 +174,7 @@ test("active clients can clean multiple files and revocation blocks the next fil
   const denied = await customer.request.get(api("license/download"));
   assert.equal(denied.status(), 403);
   assert.equal(denied.headers()["cache-control"], "no-store");
+  assert.equal((await customer.request.get(api("invoice/authorize"))).status(), 403);
   await customerPage.getByRole("button", { name: "Pobierz potwierdzenie licencji" }).click();
   await customerPage.locator("#license-state").filter({ hasText: "Cofnięta" }).waitFor();
   await customerPage.getByRole("alert").filter({ hasText: "aktywnej licencji" }).waitFor();
@@ -203,4 +206,61 @@ test("active clients can clean multiple files and revocation blocks the next fil
   await adminPage.getByRole("button", { name: "Zmień kod dostępu" }).click();
   await adminPage.getByRole("status").filter({ hasText: "Wydano nowy kod dostępu." }).waitFor();
   assert.equal((await customer.request.get(api("account"))).status(), 401);
+});
+
+test("shared recovery preserves product-specific, bundled and lifetime access with server-side enforcement", async (t) => {
+  const customer = await browser.newContext();
+  const administrator = await browser.newContext();
+  t.after(() => Promise.all([administrator.close(), customer.close()]));
+  const api = (path) => portalUrl + "/api/" + path;
+  const headers = { Origin: portalUrl };
+  const login = "fixture-" + randomBytes(6).toString("hex");
+  assert.equal((await customer.request.get(portalUrl + "/invoice/workspace/", { maxRedirects: 0 })).status(), 303);
+  assert.equal((await customer.request.get(portalUrl + "/invoice/workspace/app.js")).status(), 401);
+  assert.equal((await customer.request.post(api("ecosystem/register"), { data: { login } })).status(), 403);
+  const created = await customer.request.post(api("ecosystem/register"), { headers, data: { login } });
+  assert.equal(created.status(), 201);
+  const codes = await created.json();
+  assert.equal(codes.accessCode.length, 43);
+  assert.equal(codes.recoveryCode.length, 43);
+  const sign = async (code) => customer.request.post(api("login"), { headers, data: { login, code } });
+  assert.equal((await sign(codes.accessCode)).status(), 200);
+  assert.equal((await customer.request.post(api("commerce/checkout"), { headers, data: { plan: "suite" } })).status(), 503);
+
+  assert.equal((await administrator.request.post(api("login"), { headers, data: admin })).status(), 200);
+  const { accounts } = await (await administrator.request.get(api("admin/accounts"))).json();
+  const accountId = accounts.find((account) => account.login === login).id;
+  const grant = (context, action, product) => context.request.fetch(api("admin/product-access"), {
+    method: action, headers, data: { accountId, product, expiresAt: null },
+  });
+  assert.equal((await grant(customer, "PUT", "suite")).status(), 403);
+  assert.equal((await grant(administrator, "PUT", "invoice-extractor")).status(), 200);
+  assert.deepEqual(await (await customer.request.get(api("invoice/authorize"))).json(), { dataCleaner: false });
+  assert.equal((await customer.request.get(api("cleaner/authorize"))).status(), 403);
+  const state = await (await customer.request.get(api("products"))).json();
+  assert.deepEqual(state.products["invoice-extractor"],
+    { active: true, expiresAt: null, source: "manual", includedBy: "invoice-extractor" });
+  if (await readFile(join(cwd, "public", "invoice", "workspace", "index.html")).catch(() => null)) {
+    const workspace = await customer.newPage();
+    const response = await workspace.goto(portalUrl + "/invoice/workspace/");
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers()["cache-control"], "private, no-store");
+    await workspace.locator("#choose:enabled").waitFor({ timeout: 5000 });
+    await workspace.close();
+  }
+  assert.equal((await grant(administrator, "PUT", "suite")).status(), 200);
+  assert.equal((await customer.request.get(api("cleaner/authorize"))).status(), 204);
+  assert.equal((await grant(administrator, "DELETE", "suite")).status(), 200);
+  assert.equal((await customer.request.get(api("cleaner/authorize"))).status(), 403);
+
+  const recovered = await customer.request.post(api("ecosystem/recover"), { headers, data: { login, code: codes.recoveryCode } });
+  assert.equal(recovered.status(), 200);
+  assert.equal((await customer.request.get(api("invoice/authorize"))).status(), 401);
+  assert.equal((await sign(codes.accessCode)).status(), 401);
+  assert.equal((await customer.request.post(api("ecosystem/recover"), { headers, data: { login, code: codes.recoveryCode } })).status(), 401);
+  const { accessCode } = await recovered.json();
+  assert.equal((await sign(accessCode)).status(), 200);
+  assert.equal((await customer.request.get(api("invoice/authorize"))).status(), 200);
+  assert.equal((await grant(administrator, "DELETE", "invoice-extractor")).status(), 200);
+  assert.equal((await customer.request.get(api("invoice/authorize"))).status(), 403);
 });

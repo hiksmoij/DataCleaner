@@ -238,6 +238,7 @@ async function openFile(file, sample = false) {
     return;
   }
   await update("open", { bytes, format }, bytes);
+  return Boolean(current?.view);
 }
 
 async function download(format) {
@@ -316,4 +317,27 @@ if (!DATACLEANER_LICENSED) {
   window.addEventListener("focus", () => {
     if (!busy) refreshFreeAccess();
   });
+}
+
+if (location.hash === "#invoice-transfer" && window.opener) {
+  const sender = window.opener;
+  const senderOrigin = DATACLEANER_LICENSED ? location.origin :
+    "https://datacleaner-clients.hiksmoij-datacleaner.workers.dev";
+  const nonce = crypto.randomUUID();
+  const receive = async (event) => {
+    if (event.source !== sender || event.origin !== senderOrigin) return;
+    const { type, nonce: messageNonce, bytes } = event.data ?? {};
+    if (type !== "datacleaner:workbook" || messageNonce !== nonce) return;
+    window.removeEventListener("message", receive);
+    history.replaceState(null, "", location.pathname + location.search);
+    const accepted = bytes instanceof ArrayBuffer && bytes.byteLength > 0 && bytes.byteLength <= inputLimit &&
+      await openFile(new File([bytes], "invoices.xlsx", {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }));
+    sender.postMessage({ type: "datacleaner:received", nonce, accepted: Boolean(accepted) }, senderOrigin);
+    window.opener = null;
+  };
+  window.addEventListener("message", receive);
+  sender.postMessage({ type: "datacleaner:ready", nonce }, senderOrigin);
+  setTimeout(() => window.removeEventListener("message", receive), 20_000);
 }

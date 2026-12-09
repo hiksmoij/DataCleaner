@@ -7,6 +7,7 @@ DataCleaner cleans CSV and XLSX files and exports a separate copy.
 
 - The [public browser edition](https://hiksmoij.github.io/DataCleaner/) includes one free file per browser profile without sign-in. It processes files on the device and works offline after opening the page. [Browser edition source and tests](browser/README.md)
 - The [customer portal](https://datacleaner-clients.hiksmoij-datacleaner.workers.dev/) lets customers with an active license clean additional files. The server verifies access when a new file is opened. File contents stay on the device. [Customer portal source and tests](clients/README.md)
+- [Invoice Extractor](https://datacleaner-clients.hiksmoij-datacleaner.workers.dev/invoice/) reads PDF invoices and scans locally. An active DataCleaner license includes access.
 - The [Streamlit portfolio demo](https://datacleanerhiksmoij.streamlit.app/) demonstrates the Python version. Its hosted version sends uploads to that server.
 
 [Portfolio case study](CASE_STUDY.md) · [Sample input](examples/beats.csv) · [Sample export](examples/beats_cleaned.csv)

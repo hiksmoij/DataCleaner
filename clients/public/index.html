@@ -13,6 +13,7 @@
 <body>
   <header>
     <span>DataCleaner</span>
+    <a href="/invoice/">Invoice Extractor</a>
     <a href="https://hiksmoij.github.io/DataCleaner/" rel="noreferrer">Narzędzie publiczne ↗</a>
   </header>
   <main>
@@ -38,6 +39,7 @@
         <h2>Moja licencja</h2>
         <p id="license-state"></p>
         <a id="open-cleaner" href="/cleaner/" hidden>Otwórz narzędzie z licencją</a>
+        <a href="/invoice/account">Produkty i ustawienia konta</a>
         <button id="download" type="button" class="primary">Pobierz potwierdzenie licencji</button>
       </section>
       <section id="admin" class="cards" hidden>
@@ -55,7 +57,7 @@
           <button id="hide-code" type="button">Ukryj kod</button>
         </div>
         <form class="card fields" id="assign">
-          <h2>Zarządzaj licencją</h2>
+          <h2>Zarządzaj licencjami</h2>
           <label>Konto klienta <select name="account" id="account-select" required></select></label>
           <p id="selected-license"></p>
           <label>Ważna do (czas lokalny na urządzeniu) <input name="expiry" id="expiry" type="datetime-local" required></label>
@@ -63,6 +65,23 @@
             <button type="submit" class="primary">Zapisz licencję</button>
             <button id="revoke" type="button">Cofnij licencję</button>
             <button id="rotate" type="button">Zmień kod dostępu</button>
+          </div>
+        </form>
+        <form class="card fields" id="product-access">
+          <h2>Dodatkowe uprawnienia</h2>
+          <p>Wybierz konto w sekcji licencji.</p>
+          <label>Produkt <select id="grant-product">
+            <option value="invoice-extractor">Invoice Extractor</option>
+            <option value="suite">Zestaw narzędzi</option>
+            <option value="datacleaner">DataCleaner</option>
+          </select></label>
+          <p id="grant-state"></p>
+          <label>Ważna do. Puste pole oznacza dostęp bezterminowy.
+            <input id="grant-expiry" type="datetime-local">
+          </label>
+          <div class="actions">
+            <button type="submit" class="primary">Przyznaj dostęp</button>
+            <button id="grant-revoke" type="button">Cofnij dostęp</button>
           </div>
         </form>
       </section>

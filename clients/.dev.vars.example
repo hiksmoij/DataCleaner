@@ -1,0 +1,6 @@
+BILLING_MODE=sandbox
+STRIPE_TEST_KEY=<test-only secret or restricted key>
+STRIPE_TEST_WEBHOOK_SECRET=<signing secret for the test destination>
+STRIPE_TEST_SUITE_PRICE=<active recurring fixed Price ID>
+STRIPE_TEST_INVOICE_PRICE=<active one-time fixed Price ID>
+STRIPE_TEST_INVOICE_TERM=<number of days or lifetime>

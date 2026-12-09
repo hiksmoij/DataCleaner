@@ -1,3 +1,6 @@
+import { beginCheckout, billingConfig, billingCustomer, BillingError, openBillingPortal, receiveStripeEvent } from "./billing.js";
+import { legacyLicense, productAccess } from "./products.js";
+
 const COOKIE = "__Host-dc-session";
 const SESSION_SECONDS = 12 * 60 * 60;
 const MAX_BODY_BYTES = 4096;
@@ -70,18 +73,6 @@ async function readJson(request) {
   }
 }
 
-function license(account, now) {
-  if (account.expires_at == null) return { status: "unassigned", expiresAt: null };
-  if (account.revoked_at != null) return { status: "revoked", expiresAt: account.expires_at };
-  return { status: account.expires_at > now ? "active" : "expired", expiresAt: account.expires_at };
-}
-
-function requireActiveLicense(account, entitlement) {
-  if (account.role !== "client" || entitlement.status !== "active") {
-    throw new HttpError(403, "Ta funkcja wymaga aktywnej licencji.");
-  }
-}
-
 async function signIn(request, env, now) {
   const key = request.headers.get("CF-Connecting-IP") ?? "local";
   if (!(await env.LOGIN_LIMIT.limit({ key })).success) {
@@ -116,6 +107,55 @@ async function currentAccount(request, db, now) {
   return account;
 }
 
+async function ecosystemIdentity(request, env, action, account) {
+  const limitingKey = action + ":" + (request.headers.get("CF-Connecting-IP") ?? "local");
+  if (!(await env.LOGIN_LIMIT.limit({ key: limitingKey })).success) {
+    throw new HttpError(429, "Too many attempts. Try again in a minute.");
+  }
+  const { login, code } = await readJson(request);
+  const db = env.DB;
+  const recoveryCode = randomToken();
+  const recoveryHash = await digest(recoveryCode);
+  if (action === "register") {
+    if (typeof login !== "string" || !ID.test(login)) throw new HttpError(400, "Choose an ID with 3–40 permitted characters.");
+    const id = crypto.randomUUID();
+    const accessCode = randomToken();
+    const [created] = await db.batch([
+      db.prepare("INSERT OR IGNORE INTO accounts(id,login,code_hash,role) VALUES (?,?,?,'client')")
+        .bind(id, login, await digest(accessCode)),
+      db.prepare("INSERT INTO account_recovery(account_id,token_hash) SELECT id,? FROM accounts WHERE id=?")
+        .bind(recoveryHash, id),
+    ]);
+    if (!created.meta.changes) throw new HttpError(409, "That account ID is already in use.");
+    return json({ login, accessCode, recoveryCode }, 201);
+  }
+  if (typeof code !== "string" || !TOKEN.test(code)) throw new HttpError(401, "Check your code and try again.");
+  const currentHash = await digest(code);
+  if (action === "recovery-code") {
+    if (account.role !== "client") throw new HttpError(403, "Recovery codes are available for customer accounts.");
+    const saved = await db.prepare(`
+      INSERT INTO account_recovery(account_id,token_hash)
+      SELECT id,? FROM accounts WHERE id=? AND code_hash=?
+      ON CONFLICT(account_id) DO UPDATE SET token_hash=excluded.token_hash
+    `).bind(recoveryHash, account.id, currentHash).run();
+    if (!saved.meta.changes) throw new HttpError(401, "Check your current access code.");
+    return json({ login: account.login, recoveryCode });
+  }
+  if (typeof login !== "string" || !ID.test(login)) throw new HttpError(401, "Check your account ID and recovery code.");
+  const accessCode = randomToken();
+  const replacement = await digest(accessCode);
+  const [reset] = await db.batch([
+    db.prepare(`UPDATE accounts SET code_hash=? WHERE login=? AND role='client'
+      AND id=(SELECT account_id FROM account_recovery WHERE token_hash=?)`).bind(replacement, login, currentHash),
+    db.prepare("DELETE FROM sessions WHERE account_id=(SELECT id FROM accounts WHERE login=? AND code_hash=?)")
+      .bind(login, replacement),
+    db.prepare(`UPDATE account_recovery SET token_hash=?
+      WHERE account_id=(SELECT id FROM accounts WHERE login=? AND code_hash=?)`).bind(recoveryHash, login, replacement),
+  ]);
+  if (!reset.meta.changes) throw new HttpError(401, "Check your account ID and recovery code.");
+  return json({ login, accessCode, recoveryCode });
+}
+
 async function targetClient(db, accountId) {
   if (typeof accountId !== "string" ||
       !(await db.prepare("SELECT id FROM accounts WHERE id = ? AND role = 'client'").bind(accountId).first())) {
@@ -131,7 +171,19 @@ async function adminAction(request, db, path, now) {
       FROM accounts LEFT JOIN licenses ON licenses.account_id = accounts.id
       WHERE accounts.role = 'client' ORDER BY accounts.login
     `).all();
-    return json({ accounts: results.map((item) => ({ id: item.id, login: item.login, license: license(item, now) })) });
+    const manual = new Map();
+    const { results: grants } = await db.prepare(`
+      SELECT account_id, product, expires_at, revoked_at FROM product_grants WHERE source = 'manual'
+    `).all();
+    for (const grant of grants) {
+      if (!manual.has(grant.account_id)) manual.set(grant.account_id, {});
+      const status = grant.revoked_at !== null ? "revoked" :
+        grant.expires_at !== null && grant.expires_at <= now ? "expired" : "active";
+      manual.get(grant.account_id)[grant.product] = { status, expiresAt: grant.expires_at };
+    }
+    return json({ accounts: results.map((item) => ({
+      id: item.id, login: item.login, license: legacyLicense(item, now), grants: manual.get(item.id) ?? {},
+    })) });
   }
   if (path === "POST /api/admin/accounts") {
     const { login } = await readJson(request);
@@ -166,6 +218,24 @@ async function adminAction(request, db, path, now) {
       .bind(now, accountId).run();
     return json({ revoked: true });
   }
+  if (path === "PUT /api/admin/product-access" || path === "DELETE /api/admin/product-access") {
+    const { accountId, product, expiresAt } = await readJson(request);
+    await targetClient(db, accountId);
+    if (!["datacleaner", "invoice-extractor", "suite"].includes(product)) throw new HttpError(400, "Choose a product.");
+    const id = "manual:" + accountId + ":" + product;
+    if (request.method === "DELETE") {
+      await db.prepare("UPDATE product_grants SET revoked_at=COALESCE(revoked_at,?) WHERE id=?").bind(now, id).run();
+      return json({ revoked: true });
+    }
+    if (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt > 253402300799999)) {
+      throw new HttpError(400, "Choose a future expiry or lifetime access.");
+    }
+    await db.prepare(`
+      INSERT INTO product_grants(id,account_id,product,source,starts_at,expires_at) VALUES (?,?,?,'manual',?,?)
+      ON CONFLICT(id) DO UPDATE SET starts_at=excluded.starts_at, expires_at=excluded.expires_at, revoked_at=NULL
+    `).bind(id, accountId, product, now, expiresAt).run();
+    return json({ product, expiresAt });
+  }
   if (path === "POST /api/admin/rotate") {
     const { accountId } = await readJson(request);
     await targetClient(db, accountId);
@@ -173,6 +243,7 @@ async function adminAction(request, db, path, now) {
     await db.batch([
       db.prepare("UPDATE accounts SET code_hash = ? WHERE id = ? AND role = 'client'").bind(await digest(code), accountId),
       db.prepare("DELETE FROM sessions WHERE account_id = ?").bind(accountId),
+      db.prepare("DELETE FROM account_recovery WHERE account_id = ?").bind(accountId),
     ]);
     return json({ code });
   }
@@ -184,16 +255,23 @@ export default {
     const { pathname, origin } = new URL(request.url);
     const path = request.method + " " + pathname;
     const cleanerPage = pathname === "/cleaner" || pathname === "/cleaner/";
+    const invoicePage = pathname === "/invoice/workspace" || pathname === "/invoice/workspace/";
     try {
+      const now = Date.now();
+      if (path === "POST /api/commerce/webhook") {
+        await receiveStripeEvent(env, request, now);
+        return new Response(null, { status: 204, headers: commonHeaders });
+      }
       if (!["GET", "HEAD"].includes(request.method) && request.headers.get("Origin") !== origin) {
         throw new HttpError(403, "Otwórz strefę klienta bezpośrednio w przeglądarce.");
       }
-      const now = Date.now();
       if (path === "GET /api/ready") {
-        await env.DB.prepare("SELECT 1 FROM accounts LIMIT 1").first();
+        await env.DB.prepare("SELECT 1 FROM product_grants LIMIT 1").first();
         return json({ ready: true });
       }
       if (path === "POST /api/login") return await signIn(request, env, now);
+      if (path === "POST /api/ecosystem/register") return await ecosystemIdentity(request, env, "register");
+      if (path === "POST /api/ecosystem/recover") return await ecosystemIdentity(request, env, "recover");
       if (path === "POST /api/logout") {
         const token = cookieToken(request);
         if (TOKEN.test(token ?? "")) {
@@ -201,31 +279,65 @@ export default {
         }
         return json({ signedIn: false }, 200, { "Set-Cookie": sessionCookie("", 0) });
       }
+      const billing = billingConfig(env);
+      if (path === "GET /api/products") {
+        const account = await currentAccount(request, env.DB, now).catch((error) => {
+          if (error instanceof HttpError && error.status === 401) return null;
+          throw error;
+        });
+        return json({
+          account: account ? { login: account.login, role: account.role } : null,
+          products: await productAccess(env.DB, account, now, billing.sandbox),
+          checkout: { suite: billing.suite, invoice: billing.invoice },
+          canManageBilling: billing.sandbox && account?.role === "client" && Boolean(await billingCustomer(env.DB, account.id)),
+        });
+      }
       const account = await currentAccount(request, env.DB, now);
-      const entitlement = license(account, now);
-      if (cleanerPage || pathname.startsWith("/cleaner/")) {
-        requireActiveLicense(account, entitlement);
-        if (!["GET", "HEAD"].includes(request.method)) throw new HttpError(405, "Niedozwolona metoda.");
-        const asset = await env.ASSETS.fetch(request);
-        const response = new Response(asset.body, asset);
-        response.headers.set("Cache-Control", "private, no-store");
-        return response;
-      }
-      if (path === "GET /api/cleaner/authorize") {
-        requireActiveLicense(account, entitlement);
-        return new Response(null, { status: 204, headers: commonHeaders });
-      }
-      if (path === "GET /api/account") {
-        return json({ login: account.login, role: account.role, license: entitlement });
-      }
       if (pathname.startsWith("/api/admin/")) {
         if (account.role !== "admin") throw new HttpError(403, "Ta funkcja wymaga uprawnień administratora.");
         return await adminAction(request, env.DB, path, now);
       }
+      if (path === "POST /api/ecosystem/recovery-code") return await ecosystemIdentity(request, env, "recovery-code", account);
+      const products = await productAccess(env.DB, account, now, billing.sandbox);
+      const entitlement = products.datacleaner;
+      const isCleaner = cleanerPage || pathname.startsWith("/cleaner/");
+      const isInvoice = invoicePage || pathname.startsWith("/invoice/workspace/");
+      if (isCleaner || isInvoice) {
+        if (!(isCleaner ? entitlement.active : products["invoice-extractor"].active)) {
+          throw new HttpError(403, "An active product license is required.");
+        }
+        if (!["GET", "HEAD"].includes(request.method)) throw new HttpError(405, "Niedozwolona metoda.");
+        const asset = await env.ASSETS.fetch(request);
+        const response = new Response(asset.body, asset);
+        response.headers.set("Cache-Control", "private, no-store");
+        if (isInvoice && response.headers.get("Content-Type")?.includes("text/html")) {
+          response.headers.set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        }
+        return response;
+      }
+      if (path === "GET /api/cleaner/authorize") {
+        if (!entitlement.active) throw new HttpError(403, "Ta funkcja wymaga aktywnej licencji.");
+        return new Response(null, { status: 204, headers: commonHeaders });
+      }
+      if (path === "GET /api/invoice/authorize") {
+        if (!products["invoice-extractor"].active) throw new HttpError(403, "An active Invoice Extractor license is required.");
+        return json({ dataCleaner: entitlement.active });
+      }
+      if (path === "POST /api/commerce/checkout" || path === "POST /api/commerce/portal") {
+        if (account.role !== "client") throw new HttpError(403, "Customer accounts can use checkout.");
+        if (path.endsWith("/portal")) return json(await openBillingPortal(env, account, origin));
+        const { plan } = await readJson(request);
+        return json(await beginCheckout(env, account, products, plan, origin, now));
+      }
+      if (path === "GET /api/account") {
+        return json({ login: account.login, role: account.role, license: entitlement.active ?
+          { status: "active", expiresAt: entitlement.expiresAt } : legacyLicense(account, now) });
+      }
       if (path === "GET /api/license/download") {
-        requireActiveLicense(account, entitlement);
+        if (!entitlement.active) throw new HttpError(403, "Ta funkcja wymaga aktywnej licencji.");
         const document = "Potwierdzenie licencji DataCleaner\n" +
-          "Konto: " + account.login + "\nWażna do: " + new Date(entitlement.expiresAt).toISOString() + "\n";
+          "Konto: " + account.login + "\nWażna do: " +
+          (entitlement.expiresAt === null ? "bezterminowo" : new Date(entitlement.expiresAt).toISOString()) + "\n";
         return new Response(document, {
           headers: {
             ...commonHeaders,
@@ -236,10 +348,10 @@ export default {
       }
       throw new HttpError(404, "Nie znaleziono tej funkcji.");
     } catch (error) {
-      if (cleanerPage && error instanceof HttpError && [401, 403].includes(error.status)) {
-        return new Response(null, { status: 303, headers: { ...commonHeaders, Location: "/" } });
+      if ((cleanerPage || invoicePage) && error instanceof HttpError && [401, 403].includes(error.status)) {
+        return new Response(null, { status: 303, headers: { ...commonHeaders, Location: invoicePage ? "/invoice/account" : "/" } });
       }
-      if (error instanceof HttpError) return json({ error: error.message }, error.status);
+      if (error instanceof HttpError || error instanceof BillingError) return json({ error: error.message }, error.status);
       return json({ error: "Strefa klientów jest chwilowo niedostępna." }, 503);
     }
   },
