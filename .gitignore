@@ -1,0 +1,8 @@
+# Python environment and caches
+/.venv/
+__pycache__/
+.pytest_cache/
+
+# Private notes and local datasets
+/.private/
+/data/

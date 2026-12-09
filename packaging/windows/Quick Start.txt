@@ -1,0 +1,19 @@
+DataCleaner for Windows x64
+
+1. Extract the entire ZIP into a folder, such as Documents.
+2. Open the DataCleaner folder and double-click Start DataCleaner.cmd.
+3. Keep the launcher window open. The app opens in your default browser.
+   You can also use the local address printed in the launcher window.
+4. Upload Example.csv to try the app. Preview the changes, choose CSV or
+   Excel, and download the cleaned file. The example uses fictional data.
+5. Close the launcher window when you finish.
+
+Python and the application libraries are included in the folder. The app
+processes files on this computer.
+
+Start with a simple CSV file or a table in an Excel .xlsx workbook. Excel
+export contains the cleaned values from one worksheet. Keep the original
+workbook for its formulas, formatting, and other worksheets.
+
+Use the application on a work computer according to your organization's
+software and data handling rules.
