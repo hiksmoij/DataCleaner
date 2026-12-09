@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./portal.css">
+  <script type="module" src="./portal.js"></script>
+  <title>Strefa klientów DataCleaner</title>
+</head>
+<body>
+  <header>
+    <span>DataCleaner</span>
+    <a href="https://hiksmoij.github.io/DataCleaner/" rel="noreferrer">Narzędzie publiczne ↗</a>
+  </header>
+  <main>
+    <section class="intro">
+      <h1>Strefa klientów</h1>
+      <p>Serwer obsługuje konto, sesję i status licencji. Pliki otwieraj w osobnym narzędziu publicznym.</p>
+    </section>
+    <p id="notice" role="status"></p>
+    <p id="error" role="alert"></p>
+    <form class="card fields" id="sign-in" hidden>
+      <h2>Zaloguj się</h2>
+      <label>Identyfikator <input name="login" maxlength="40" autocapitalize="off" autocomplete="username" required></label>
+      <label>Kod dostępu <input name="code" type="password" maxlength="43" autocomplete="current-password" required></label>
+      <button type="submit" class="primary">Zaloguj</button>
+    </form>
+
+    <section id="signed-in" hidden>
+      <div class="card account">
+        <p><strong id="account-login"></strong></p>
+        <button id="sign-out" type="button">Wyloguj</button>
+      </div>
+      <section id="client" class="card fields" hidden>
+        <h2>Moja licencja</h2>
+        <p id="license-state"></p>
+        <button id="download" type="button" class="primary">Pobierz potwierdzenie licencji</button>
+      </section>
+      <section id="admin" class="cards" hidden>
+        <form class="card fields" id="create-account">
+          <h2>Utwórz konto klienta</h2>
+          <label>Identyfikator klienta
+            <input id="client-login" name="login" minlength="3" maxlength="40" pattern="[a-z0-9][a-z0-9._\-]{2,39}" autocapitalize="off" autocomplete="off" spellcheck="false" required>
+          </label>
+          <button type="submit" class="primary">Utwórz konto</button>
+        </form>
+        <div class="card fields" id="new-code" hidden>
+          <h2>Kod dostępu</h2>
+          <p>Przekaż go właścicielowi konta w prywatny sposób. Kod jest widoczny po utworzeniu konta lub zmianie kodu.</p>
+          <output id="one-time-code"></output>
+          <button id="hide-code" type="button">Ukryj kod</button>
+        </div>
+        <form class="card fields" id="assign">
+          <h2>Zarządzaj licencją</h2>
+          <label>Konto klienta <select name="account" id="account-select" required></select></label>
+          <p id="selected-license"></p>
+          <label>Ważna do (czas lokalny na urządzeniu) <input name="expiry" id="expiry" type="datetime-local" required></label>
+          <div class="actions">
+            <button type="submit" class="primary">Zapisz licencję</button>
+            <button id="revoke" type="button">Cofnij licencję</button>
+            <button id="rotate" type="button">Zmień kod dostępu</button>
+          </div>
+        </form>
+      </section>
+    </section>
+    <noscript>Włącz JavaScript, aby zalogować się do strefy klientów.</noscript>
+  </main>
+</body>
+</html>

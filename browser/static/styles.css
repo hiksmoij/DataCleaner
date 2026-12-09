@@ -15,6 +15,7 @@
 body { margin: 0; line-height: 1.55; }
 main, .masthead, footer { width: min(72rem, calc(100% - 2.5rem)); margin-inline: auto; }
 .masthead { display: flex; gap: .75rem; align-items: center; justify-content: space-between; padding-block: 1.1rem; }
+.masthead nav { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .3rem 1rem; }
 .brand { font-weight: 750; letter-spacing: -.025em; font-size: 1.2rem; }
 .source { color: var(--accent); text-underline-offset: .25em; font-size: .9rem; }
 .intro { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); align-items: center; gap: 1.8rem; padding: clamp(1.3rem, 3.2vw, 2.7rem); border: 1px solid #39625d; border-radius: 22px; background: radial-gradient(ellipse at 10% 12%, #214c48, #162837 78%); }

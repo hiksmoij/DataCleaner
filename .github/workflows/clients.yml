@@ -1,0 +1,31 @@
+name: Customer portal
+
+on:
+  push:
+    branches: [main]
+    paths: ["clients/**", "browser/package-lock.json", ".github/workflows/clients.yml"]
+  pull_request:
+    paths: ["clients/**", "browser/package-lock.json", ".github/workflows/clients.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  authorization:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            browser/package-lock.json
+            clients/package-lock.json
+      - run: npm ci --prefix browser
+      - run: npm ci --prefix clients
+      - run: npm --prefix browser exec -- playwright install --with-deps chromium
+      - run: npm test --prefix clients

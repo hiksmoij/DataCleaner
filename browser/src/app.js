@@ -15,7 +15,13 @@ let display = "cleaned";
 let busy = false;
 let nextJob = 0;
 const number = new Intl.NumberFormat("pl-PL");
+const plural = new Intl.PluralRules("pl-PL");
 const inputLimit = 5 * 1024 ** 2;
+
+function count(value, { one, few, many }) {
+  const form = { one, few, many }[plural.select(value)] ?? many;
+  return number.format(value) + " " + form;
+}
 
 function resetWorker() {
   worker.terminate();
@@ -89,7 +95,8 @@ function renderTable(view) {
   elements["table-body"].replaceChildren(...view.rows.map((row) => makeRow(row, "td")));
   const visible = view.rowCount !== view.rows.length || view.columnCount !== view.headers.length;
   elements["preview-size"].textContent =
-    number.format(view.rowCount) + " wierszy · " + number.format(view.columnCount) + " kolumn" +
+    count(view.rowCount, { one: "wiersz", few: "wiersze", many: "wierszy" }) + " · " +
+    count(view.columnCount, { one: "kolumna", few: "kolumny", many: "kolumn" }) +
     (visible ? " · podgląd pierwszych " + view.rows.length + " wierszy i " + view.headers.length + " kolumn" : "");
   for (const name of ["cleaned", "original"]) {
     elements["view-" + name].setAttribute("aria-pressed", String(display === name));
@@ -116,7 +123,8 @@ function showResult(result) {
   elements["change-total"].textContent = number.format(trimmed + removed);
   elements["trim-total"].textContent = number.format(trimmed);
   elements["removed-total"].textContent = number.format(removed);
-  elements.removals.textContent = number.format(removedEmpty) + " pustych · " + number.format(removedDuplicates) + " duplikatów";
+  elements.removals.textContent = count(removedEmpty, { one: "pusty", few: "puste", many: "pustych" }) + " · " +
+    count(removedDuplicates, { one: "duplikat", few: "duplikaty", many: "duplikatów" });
   renderTable(result[display]);
   elements.results.hidden = false;
 }

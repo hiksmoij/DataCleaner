@@ -5,7 +5,8 @@
 
 DataCleaner cleans CSV and XLSX files and exports a separate copy.
 
-- The [browser edition](browser/README.md) runs without accounts. It uses bundled libraries and processes files in memory on the device, including while offline after opening the page.
+- The [public browser edition](https://hiksmoij.github.io/DataCleaner/) runs without accounts. It uses bundled libraries and processes files in memory on the device, including while offline after opening the page. [Browser edition source and tests](browser/README.md)
+- The [customer portal](https://datacleaner-clients.hiksmoij-datacleaner.workers.dev/) handles account sign-in and licenses in a separate service. [Customer portal source and tests](clients/README.md)
 - The [Streamlit portfolio demo](https://datacleanerhiksmoij.streamlit.app/) demonstrates the Python version. Its hosted version sends uploads to that server.
 
 [Portfolio case study](CASE_STUDY.md) · [Sample input](examples/beats.csv) · [Sample export](examples/beats_cleaned.csv)

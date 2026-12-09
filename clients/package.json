@@ -1,0 +1,15 @@
+{
+  "name": "datacleaner-clients",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "test": "node --test test/portal.test.js",
+    "deploy": "node deploy.mjs",
+    "admin": "node create-admin.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.1"
+  }
+}
