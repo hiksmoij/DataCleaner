@@ -3,9 +3,9 @@ name: Customer portal
 on:
   push:
     branches: [main]
-    paths: ["clients/**", "browser/package-lock.json", ".github/workflows/clients.yml"]
+    paths: ["clients/**", "browser/**", "examples/beats.csv", ".github/workflows/clients.yml"]
   pull_request:
-    paths: ["clients/**", "browser/package-lock.json", ".github/workflows/clients.yml"]
+    paths: ["clients/**", "browser/**", "examples/beats.csv", ".github/workflows/clients.yml"]
 
 permissions:
   contents: read

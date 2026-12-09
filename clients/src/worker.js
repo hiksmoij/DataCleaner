@@ -76,6 +76,12 @@ function license(account, now) {
   return { status: account.expires_at > now ? "active" : "expired", expiresAt: account.expires_at };
 }
 
+function requireActiveLicense(account, entitlement) {
+  if (account.role !== "client" || entitlement.status !== "active") {
+    throw new HttpError(403, "Ta funkcja wymaga aktywnej licencji.");
+  }
+}
+
 async function signIn(request, env, now) {
   const key = request.headers.get("CF-Connecting-IP") ?? "local";
   if (!(await env.LOGIN_LIMIT.limit({ key })).success) {
@@ -177,8 +183,9 @@ export default {
   async fetch(request, env) {
     const { pathname, origin } = new URL(request.url);
     const path = request.method + " " + pathname;
+    const cleanerPage = pathname === "/cleaner" || pathname === "/cleaner/";
     try {
-      if (request.method !== "GET" && request.headers.get("Origin") !== origin) {
+      if (!["GET", "HEAD"].includes(request.method) && request.headers.get("Origin") !== origin) {
         throw new HttpError(403, "Otwórz strefę klienta bezpośrednio w przeglądarce.");
       }
       const now = Date.now();
@@ -196,6 +203,18 @@ export default {
       }
       const account = await currentAccount(request, env.DB, now);
       const entitlement = license(account, now);
+      if (cleanerPage || pathname.startsWith("/cleaner/")) {
+        requireActiveLicense(account, entitlement);
+        if (!["GET", "HEAD"].includes(request.method)) throw new HttpError(405, "Niedozwolona metoda.");
+        const asset = await env.ASSETS.fetch(request);
+        const response = new Response(asset.body, asset);
+        response.headers.set("Cache-Control", "private, no-store");
+        return response;
+      }
+      if (path === "GET /api/cleaner/authorize") {
+        requireActiveLicense(account, entitlement);
+        return new Response(null, { status: 204, headers: commonHeaders });
+      }
       if (path === "GET /api/account") {
         return json({ login: account.login, role: account.role, license: entitlement });
       }
@@ -204,9 +223,7 @@ export default {
         return await adminAction(request, env.DB, path, now);
       }
       if (path === "GET /api/license/download") {
-        if (account.role !== "client" || entitlement.status !== "active") {
-          throw new HttpError(403, "Pobieranie wymaga aktywnej licencji.");
-        }
+        requireActiveLicense(account, entitlement);
         const document = "Potwierdzenie licencji DataCleaner\n" +
           "Konto: " + account.login + "\nWażna do: " + new Date(entitlement.expiresAt).toISOString() + "\n";
         return new Response(document, {
@@ -219,6 +236,9 @@ export default {
       }
       throw new HttpError(404, "Nie znaleziono tej funkcji.");
     } catch (error) {
+      if (cleanerPage && error instanceof HttpError && [401, 403].includes(error.status)) {
+        return new Response(null, { status: 303, headers: { ...commonHeaders, Location: "/" } });
+      }
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
       return json({ error: "Strefa klientów jest chwilowo niedostępna." }, 503);
     }

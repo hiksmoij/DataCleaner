@@ -2,7 +2,9 @@
 
 The public browser edition reads one CSV or XLSX file at a time, previews the source and result, and exports a separate file. It trims surrounding whitespace, removes wholly empty rows, and keeps the first of each group of exact duplicates after trimming. The metrics count removed rows and retained rows changed by trimming.
 
-The browser handles spreadsheet data in memory. The bundled worker still operates while offline after the page opens. The page uses a content policy that disables connections from the application and its worker. Hosting providers can log ordinary visits. The separate customer portal handles account data.
+The free edition includes one valid personal file per browser profile. Failed imports and the supplied example leave the allowance available. Once the first file opens, editing options, switching sheets, and downloading remain available for that file in the same tab. The browser stores a single anonymous marker when the allowance is used. It processes the file and preview in memory, including offline after the page opens.
+
+The public page's content policy disables network connections from the application and its worker. Hosting providers can log ordinary visits. The separate customer portal checks the license before each new file is opened and still processes only on the device.
 
 ## Build and test
 

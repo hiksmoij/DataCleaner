@@ -87,7 +87,7 @@ async function signIn(page, username, code) {
   await page.locator("#signed-in").waitFor();
 }
 
-test("a customer session loses server access after revocation while the public tool remains available", async (t) => {
+test("active clients can clean multiple files and revocation blocks the next file", async (t) => {
   const administrator = await browser.newContext();
   const customer = await browser.newContext({ acceptDownloads: true });
   t.after(() => Promise.all([administrator.close(), customer.close()]));
@@ -97,9 +97,13 @@ test("a customer session loses server access after revocation while the public t
   const api = (path) => portalUrl + "/api/" + path;
   assert.equal((await publicGuest.request.get(api("license/download"))).status(), 401);
   assert.equal((await publicGuest.request.get(api("ready"))).status(), 200);
+  assert.equal((await publicGuest.request.get(portalUrl + "/cleaner/", { maxRedirects: 0 })).status(), 303);
+  assert.equal((await publicGuest.request.get(portalUrl + "/cleaner/app.js")).status(), 401);
 
   const adminPage = await administrator.newPage();
   await signIn(adminPage, admin.login, admin.code);
+  const origin = { Origin: portalUrl };
+  assert.equal((await administrator.request.get(api("cleaner/authorize"))).status(), 403);
   await adminPage.locator("#client-login").fill(clientLogin);
   await adminPage.getByRole("button", { name: "Utwórz konto" }).click();
   await adminPage.locator("#one-time-code").waitFor();
@@ -112,6 +116,7 @@ test("a customer session loses server access after revocation while the public t
   await signIn(customerPage, clientLogin, code);
   assert.equal((await customer.request.get(api("admin/accounts"))).status(), 403);
   assert.equal((await customer.request.get(api("license/download"))).status(), 403);
+  assert.equal((await customer.request.get(api("cleaner/authorize"))).status(), 403);
 
   const expiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
   await adminPage.locator("#expiry").fill(expiry);
@@ -125,6 +130,43 @@ test("a customer session loses server access after revocation while the public t
   ]);
   assert.match(await readFile(await file.path(), "utf8"), /Potwierdzenie licencji DataCleaner/u);
 
+  const cleaner = await customer.newPage();
+  const cleanerErrors = [];
+  cleaner.on("pageerror", (error) => cleanerErrors.push(error.message));
+  cleaner.on("console", (message) => {
+    if (message.type() === "error") cleanerErrors.push(message.text());
+  });
+  const toolLink = customerPage.getByRole("link", { name: "Otwórz narzędzie z licencją" });
+  await toolLink.waitFor();
+  await cleaner.goto(new URL(await toolLink.getAttribute("href"), portalUrl).href, { waitUntil: "networkidle" });
+  await cleaner.getByRole("heading", { name: "Dostęp z licencją" }).waitFor();
+  const traffic = [];
+  cleaner.on("request", (request) => {
+    if (/^https?:/u.test(request.url())) traffic.push([request.url(), request.method(), request.postData()]);
+  });
+  for (const value of ["Łódź", "Gdańsk"]) {
+    const request = cleaner.waitForResponse((response) =>
+      response.url() === api("cleaner/authorize"), { timeout: 5000 }).catch(() => null);
+    await cleaner.locator("#file").setInputFiles({
+      name: value + ".csv", mimeType: "text/csv", buffer: Buffer.from("Miasto\n " + value + " \n"),
+    });
+    const grant = await request;
+    assert.ok(grant, cleanerErrors.join("\n") || "The licensed cleaner did not request authorization.");
+    assert.equal(grant.status(), 204, "The server rejected the licensed import.");
+    await cleaner.locator("#table-body").filter({ hasText: value }).waitFor();
+  }
+  await customer.setOffline(true);
+  const [cleaned] = await Promise.all([
+    cleaner.waitForEvent("download"),
+    cleaner.getByRole("button", { name: "Pobierz CSV" }).click(),
+  ]);
+  assert.match(await readFile(await cleaned.path(), "utf8"), /Gdańsk/u);
+  await customer.setOffline(false);
+  assert.deepEqual(traffic, [
+    [api("cleaner/authorize"), "GET", null],
+    [api("cleaner/authorize"), "GET", null],
+  ]);
+
   await adminPage.getByRole("button", { name: "Cofnij licencję" }).click();
   await adminPage.getByRole("status").filter({ hasText: "Cofnięto licencję." }).waitFor();
   const denied = await customer.request.get(api("license/download"));
@@ -133,22 +175,30 @@ test("a customer session loses server access after revocation while the public t
   await customerPage.getByRole("button", { name: "Pobierz potwierdzenie licencji" }).click();
   await customerPage.locator("#license-state").filter({ hasText: "Cofnięta" }).waitFor();
   await customerPage.getByRole("alert").filter({ hasText: "aktywnej licencji" }).waitFor();
+  await cleaner.locator("#file").setInputFiles({
+    name: "po-cofnieciu.csv", mimeType: "text/csv", buffer: Buffer.from("Miasto\nKraków\n"),
+  });
+  await cleaner.locator("#error").filter({ hasText: "Otwarcie kolejnego pliku wymaga aktywnej licencji" }).waitFor();
+  assert.doesNotMatch(await cleaner.locator("#table-body").innerText(), /Kraków/u);
 
   if (process.env.DATACLEANER_URL) {
     const publicPage = await customer.newPage();
     await publicPage.goto(process.env.DATACLEANER_URL);
-    await publicPage.getByRole("button", { name: "Użyj przykładu" }).click();
-    await publicPage.locator("#row-total").filter({ hasText: "6 → 4" }).waitFor();
+    await publicPage.locator("#file").setInputFiles({
+      name: "darmowy.csv", mimeType: "text/csv", buffer: Buffer.from("Miasto\nKraków\n"),
+    });
+    await publicPage.locator("#table-body").filter({ hasText: "Kraków" }).waitFor();
   }
 
   const expiresAt = Date.now() + 1500;
   const shortLicense = await administrator.request.put(api("admin/license"), {
-    headers: { Origin: portalUrl }, data: { accountId, expiresAt },
+    headers: origin, data: { accountId, expiresAt },
   });
   assert.equal(shortLicense.status(), 200);
   assert.equal((await customer.request.get(api("license/download"))).status(), 200);
   await new Promise((resolveWait) => setTimeout(resolveWait, Math.max(0, expiresAt - Date.now() + 30)));
   assert.equal((await customer.request.get(api("license/download"))).status(), 403);
+  assert.equal((await customer.request.get(api("cleaner/authorize"))).status(), 403);
 
   await adminPage.getByRole("button", { name: "Zmień kod dostępu" }).click();
   await adminPage.getByRole("status").filter({ hasText: "Wydano nowy kod dostępu." }).waitFor();

@@ -1,11 +1,12 @@
 import sampleCsv from "../../examples/beats.csv";
+import { claimFreeUse, freeUseSpent } from "./free-use.js";
 
 const byId = (id) => document.getElementById(id);
 const elements = Object.fromEntries([
   "choose", "sample", "file", "drop-zone", "source-settings", "file-name", "sheet-field", "sheet", "clear",
   "status", "error", "results", "rules", "trim", "empty", "duplicates", "row-total", "change-total",
   "removed-total", "removals", "trim-total", "view-cleaned", "view-original", "preview-size",
-  "table-head", "table-body", "download-csv", "download-xlsx", "export-error",
+  "table-head", "table-body", "download-csv", "download-xlsx", "export-error", "access-status", "license-link",
 ].map((id) => [id, byId(id)]));
 
 const workerUrl = URL.createObjectURL(new Blob([DATACLEANER_WORKER], { type: "text/javascript" }));
@@ -14,9 +15,12 @@ let current = null;
 let display = "cleaned";
 let busy = false;
 let nextJob = 0;
+let freeAccess = DATACLEANER_LICENSED ? "available" : "checking";
 const number = new Intl.NumberFormat("pl-PL");
 const plural = new Intl.PluralRules("pl-PL");
 const inputLimit = 5 * 1024 ** 2;
+const limitMessage = "Darmowe użycie zostało wykorzystane. Kolejny plik wymaga aktywnej licencji.";
+const storageMessage = "Darmowe użycie wymaga włączonej pamięci witryny w przeglądarce.";
 
 function count(value, { one, few, many }) {
   const form = { one, few, many }[plural.select(value)] ?? many;
@@ -30,9 +34,50 @@ function resetWorker() {
 
 function updateBusy(value) {
   busy = value;
-  for (const id of ["choose", "sample", "sheet", "clear", "rules", "download-csv", "download-xlsx"]) {
+  elements.choose.disabled = busy || freeAccess !== "available";
+  for (const id of ["sample", "sheet", "clear", "rules", "download-csv", "download-xlsx"]) {
     elements[id].disabled = busy;
   }
+}
+
+function updateFreeAccess(state) {
+  freeAccess = state;
+  elements["access-status"].textContent = state === "used" ? limitMessage :
+    state === "unavailable" ? storageMessage : "";
+  elements["license-link"].hidden = state !== "used";
+  updateBusy(busy);
+}
+
+async function refreshFreeAccess() {
+  try {
+    updateFreeAccess(await freeUseSpent() ? "used" : "available");
+  } catch {
+    updateFreeAccess("unavailable");
+  }
+  return freeAccess;
+}
+
+async function authorizeFile() {
+  if (!DATACLEANER_LICENSED) {
+    const access = await refreshFreeAccess();
+    if (access !== "available") throw new Error(access === "used" ? limitMessage : storageMessage);
+    return;
+  }
+
+  elements.status.textContent = "Sprawdzanie licencji…";
+  let response;
+  try {
+    response = await fetch("../api/cleaner/authorize", {
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new Error("Połącz się z internetem, aby sprawdzić licencję przed otwarciem pliku.");
+  }
+  if (response.status === 401) throw new Error("Sesja wygasła. Zaloguj się ponownie w strefie klientów.");
+  if (response.status === 403) throw new Error("Otwarcie kolejnego pliku wymaga aktywnej licencji.");
+  if (response.status !== 204) throw new Error("Nie udało się sprawdzić licencji. Spróbuj ponownie.");
 }
 
 function exchange(action, fields, transfer = []) {
@@ -136,7 +181,20 @@ async function update(action, fields, data) {
   elements["export-error"].textContent = "";
   try {
     const transfer = data ? [data] : [];
-    showResult(await exchange(action, fields, transfer));
+    const result = await exchange(action, fields, transfer);
+    if (!result.error && current.claimPending) {
+      let claimed;
+      try {
+        claimed = await claimFreeUse();
+      } catch {
+        updateFreeAccess("unavailable");
+        throw new Error(storageMessage);
+      }
+      updateFreeAccess("used");
+      if (!claimed) throw new Error(limitMessage);
+      current.claimPending = false;
+    }
+    showResult(result);
   } catch (error) {
     clearData();
     elements.error.textContent = error.message;
@@ -146,9 +204,9 @@ async function update(action, fields, data) {
   }
 }
 
-async function openFile(file) {
+async function openFile(file, sample = false) {
   if (busy || !file) return;
-  clearData();
+  elements.error.textContent = "";
   const format = file.name.split(".").pop().toLowerCase();
   if (!["csv", "xlsx"].includes(format)) {
     elements.error.textContent = "Wybierz plik CSV lub XLSX.";
@@ -159,7 +217,16 @@ async function openFile(file) {
     return;
   }
   updateBusy(true);
-  current = { name: file.name, view: null };
+  try {
+    if (!sample) await authorizeFile();
+  } catch (error) {
+    elements.error.textContent = error.message;
+    elements.status.textContent = "";
+    updateBusy(false);
+    return;
+  }
+  clearData();
+  current = { name: file.name, view: null, claimPending: !sample && !DATACLEANER_LICENSED };
   elements["file-name"].textContent = file.name;
   elements["source-settings"].hidden = false;
   let bytes;
@@ -203,8 +270,14 @@ async function download(format) {
 }
 
 elements.choose.addEventListener("click", () => elements.file.click());
-elements.file.addEventListener("change", () => openFile(elements.file.files[0]));
-elements.sample.addEventListener("click", () => openFile(new File([sampleCsv], "katalog_demo.csv", { type: "text/csv" })));
+elements.file.addEventListener("change", () => {
+  const file = elements.file.files[0];
+  elements.file.value = "";
+  openFile(file);
+});
+elements.sample.addEventListener("click", () => openFile(
+  new File([sampleCsv], "katalog_demo.csv", { type: "text/csv" }), true,
+));
 elements.clear.addEventListener("click", clearData);
 elements.sheet.addEventListener("change", () => update("sheet", { sheet: elements.sheet.value }));
 elements.rules.addEventListener("change", () => update("clean"));
@@ -236,3 +309,11 @@ zone.addEventListener("drop", (event) => {
   }
   openFile(event.dataTransfer.files[0]);
 });
+
+if (!DATACLEANER_LICENSED) {
+  updateBusy(false);
+  refreshFreeAccess();
+  window.addEventListener("focus", () => {
+    if (!busy) refreshFreeAccess();
+  });
+}

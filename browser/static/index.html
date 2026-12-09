@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pl">
+<html lang="pl" data-access="free">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,7 +16,8 @@
     <span class="brand">DataCleaner</span>
     <nav aria-label="Linki projektu">
       <a class="source" href="https://github.com/hiksmoij/DataCleaner" rel="noreferrer">Kod projektu <span aria-hidden="true">↗</span></a>
-      <a class="source" href="https://datacleaner-clients.hiksmoij-datacleaner.workers.dev/" target="_blank" rel="noopener noreferrer">Strefa klientów <span aria-hidden="true">↗</span></a>
+      <a class="source free-only" href="https://datacleaner-clients.hiksmoij-datacleaner.workers.dev/" target="_blank" rel="noopener noreferrer">Strefa klientów <span aria-hidden="true">↗</span></a>
+      <a class="source licensed-only" href="../">Powrót do strefy klientów</a>
     </nav>
   </header>
   <main>
@@ -27,9 +28,22 @@
       </div>
       <aside class="privacy" aria-label="Prywatność">
         <strong>Pliki zostają na urządzeniu</strong>
-        <p>Przeglądarka przetwarza je w pamięci, także offline po otwarciu strony.</p>
+        <p class="free-only">Przeglądarka przetwarza je w pamięci, także offline po otwarciu strony. W pamięci witryny zapisuje się jedynie wykorzystanie darmowego użycia.</p>
+        <p class="licensed-only">Przeglądarka przetwarza pliki w pamięci. Serwer sprawdza licencję przed otwarciem każdego nowego pliku.</p>
         <p>Hosting może rejestrować zwykłe odwiedziny. Logowanie w strefie klientów wymaga danych konta.</p>
       </aside>
+    </section>
+
+    <section class="card access free-only" aria-labelledby="access-title">
+      <h2 id="access-title">Jedno darmowe użycie</h2>
+      <p>Bez licencji możesz oczyścić jeden własny plik na profil przeglądarki. Kolejne pliki wymagają wykupienia licencji.</p>
+      <p>Pobierz wynik przed zamknięciem karty.</p>
+      <p class="status" id="access-status" role="status"></p>
+      <a class="source" id="license-link" href="https://datacleaner-clients.hiksmoij-datacleaner.workers.dev/" target="_blank" rel="noopener noreferrer" hidden>Otwórz strefę klientów<span aria-hidden="true"> ↗</span></a>
+    </section>
+    <section class="card access licensed-only">
+      <h2>Dostęp z licencją</h2>
+      <p>Oczyszczaj kolejne pliki, dopóki licencja jest aktywna.</p>
     </section>
 
     <section class="card input-section" aria-labelledby="input-title">

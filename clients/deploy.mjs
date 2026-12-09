@@ -1,5 +1,4 @@
-import { constants } from "node:fs";
-import { copyFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { wrangler } from "./wrangler-cli.mjs";
 
 const identity = JSON.parse(wrangler(["whoami", "--json"], { capture: true }));
@@ -46,11 +45,29 @@ if (!domain?.subdomain) {
 }
 
 const config = "wrangler.production.json";
+const configUrl = new URL(config, import.meta.url);
+const deployment = JSON.parse(await readFile(new URL("./wrangler.jsonc", import.meta.url), "utf8"));
+let previousBindings = [];
 try {
-  await copyFile(new URL("./wrangler.jsonc", import.meta.url), new URL(config, import.meta.url), constants.COPYFILE_EXCL);
+  const previous = JSON.parse(await readFile(configUrl, "utf8"));
+  previousBindings = previous.d1_databases ?? [];
 } catch (error) {
-  if (error.code !== "EEXIST") throw error;
+  if (error.code !== "ENOENT") throw error;
 }
+const databases = JSON.parse(wrangler(["d1", "list", "--json"], { capture: true, accountId }));
+for (const binding of deployment.d1_databases) {
+  const saved = previousBindings.find((candidate) =>
+    candidate.binding === binding.binding && candidate.database_name === binding.database_name);
+  const existing = databases.find((database) => database.name === binding.database_name);
+  if (saved?.database_id && saved.database_id !== existing?.uuid) {
+    throw new Error("The existing D1 database does not match the saved production binding.");
+  }
+  if (existing?.uuid) {
+    binding.database_id = existing.uuid;
+    console.log("Reusing the existing " + binding.database_name + " database.");
+  }
+}
+await writeFile(configUrl, JSON.stringify(deployment, null, 2) + "\n");
 
 wrangler(["deploy", "--config", config], { accountId });
 wrangler(["d1", "migrations", "apply", "DB", "--remote", "--config", config], { accountId });

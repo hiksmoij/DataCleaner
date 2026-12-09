@@ -78,6 +78,7 @@ async function refresh() {
     await loadAccounts();
   } else {
     byId("license-state").textContent = describe(account.license);
+    byId("open-cleaner").hidden = account.license.status !== "active";
     byId("download").disabled = account.license.status !== "active";
   }
 }
