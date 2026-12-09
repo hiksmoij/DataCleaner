@@ -22,6 +22,13 @@ class DataStats:
     duplicate_rows: int
 
 
+@dataclass(frozen=True)
+class CleaningResult:
+    data: pd.DataFrame
+    empty_rows_removed: int
+    duplicate_rows_removed: int
+
+
 def _is_empty(value: object) -> bool:
     if isinstance(value, str):
         return not value.strip()
@@ -55,13 +62,22 @@ def standardize_column_names(columns: pd.Index) -> list[str]:
 
 def clean_data(original: pd.DataFrame, options: CleaningOptions = CleaningOptions()) -> pd.DataFrame:
     """Apply enabled operations while keeping the original data available."""
+    return clean_with_report(original, options).data
+
+
+def clean_with_report(original: pd.DataFrame, options: CleaningOptions) -> CleaningResult:
+    """Count the actual removals in the same order used to clean the data."""
     cleaned = original.copy(deep=True)
     if options.trim_spaces:
         cleaned = cleaned.map(lambda value: value.strip() if isinstance(value, str) else value)
     if options.remove_empty_rows:
         cleaned = cleaned.loc[~_empty_rows(cleaned)]
+    empty_rows_removed = len(original) - len(cleaned)
+    rows_before_deduplication = len(cleaned)
     if options.remove_duplicates:
         cleaned = cleaned.drop_duplicates()
     if options.standardize_columns:
         cleaned.columns = standardize_column_names(cleaned.columns)
-    return cleaned.reset_index(drop=True)
+    return CleaningResult(
+        cleaned.reset_index(drop=True), empty_rows_removed, rows_before_deduplication - len(cleaned)
+    )

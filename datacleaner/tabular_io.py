@@ -3,9 +3,12 @@
 import csv
 from io import BytesIO, StringIO
 from itertools import chain
+import unicodedata
 from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
 
+from defusedxml.common import DefusedXmlException
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.cell import Cell
@@ -15,13 +18,37 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 CSV_ENCODINGS = ("utf-8-sig", "cp1250")
 CSV_DELIMITERS = ",;\t"
+MAX_UPLOAD_MIB = 5
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MIB * 1024**2
+MAX_ROWS = 50_000
+MAX_COLUMNS = 200
+MAX_CELLS = 250_000
+MAX_XLSX_MEMBERS = 256
+MAX_XLSX_EXPANDED_BYTES = 24 * 1024**2
+MAX_XLSX_TEXT_CHARACTERS = 5_000_000
 EXCEL_READ_ERRORS = (
-    OSError, ValueError, TypeError, KeyError, IndexError, BadZipFile, InvalidFileException, ParseError
+    AttributeError, BadZipFile, DefusedXmlException, EOFError, IndexError, InvalidFileException,
+    KeyError, NotImplementedError, OSError, OverflowError, ParseError, RuntimeError, TypeError,
+    ValueError, ZlibError,
 )
 
 
 class DataFileError(ValueError):
     """An input or output problem that can be shown to the user."""
+
+
+def validate_upload_size(size: int) -> None:
+    if size > MAX_UPLOAD_BYTES:
+        raise DataFileError(f"This file exceeds {MAX_UPLOAD_MIB} MB. Split it into smaller files and try again.")
+
+
+def _validate_table_size(rows: int, columns: int) -> None:
+    if rows > MAX_ROWS + 1:
+        raise DataFileError(f"This table exceeds {MAX_ROWS:,} data rows. Split it into smaller files.")
+    if columns > MAX_COLUMNS:
+        raise DataFileError(f"This table exceeds {MAX_COLUMNS:,} columns. Remove unused columns and try again.")
+    if rows * columns > MAX_CELLS:
+        raise DataFileError(f"This table exceeds {MAX_CELLS:,} cells. Split it into smaller tables.")
 
 
 def _decode_csv(content: bytes, encoding: str | None) -> str:
@@ -50,15 +77,20 @@ def _detect_csv_delimiter(text: str) -> str:
 
 def read_csv(content: bytes, *, encoding: str | None = None, delimiter: str | None = None) -> pd.DataFrame:
     """Treat every CSV field as text and retain empty rows for cleaning."""
+    validate_upload_size(len(content))
     text = _decode_csv(content, encoding)
     if not text.strip():
         raise DataFileError("The CSV is empty. Upload a file with a header row.")
 
     reader = csv.reader(StringIO(text, newline=""), delimiter=delimiter or _detect_csv_delimiter(text), strict=True)
     try:
-        header = next(row for row in reader if row)
+        header = next((row for row in reader if row), None)
+        if header is None:
+            raise DataFileError("The CSV is empty. Upload a file with a header row.")
+        _validate_table_size(1, len(header))
         records = []
-        for row in reader:
+        for row_number, row in enumerate(reader, start=2):
+            _validate_table_size(row_number, len(header))
             missing_fields = len(header) - len(row)
             if missing_fields < 0:
                 raise DataFileError(
@@ -75,30 +107,82 @@ def read_csv(content: bytes, *, encoding: str | None = None, delimiter: str | No
 
 def open_excel(content: bytes) -> pd.ExcelFile:
     """Open an .xlsx workbook in memory. The caller closes the workbook."""
+    validate_upload_size(len(content))
+    source = BytesIO(content)
     try:
-        return pd.ExcelFile(BytesIO(content), engine="openpyxl")
+        with ZipFile(source) as archive:
+            members = archive.infolist()
+            if len(members) > MAX_XLSX_MEMBERS or sum(member.file_size for member in members) > MAX_XLSX_EXPANDED_BYTES:
+                raise DataFileError("This Excel workbook expands beyond processing limits. Save one sheet in a fresh file.")
+        source.seek(0)
+        return pd.ExcelFile(
+            source, engine="openpyxl", engine_kwargs={"read_only": True, "data_only": True, "keep_links": False}
+        )
+    except DataFileError:
+        raise
     except EXCEL_READ_ERRORS as error:
         raise DataFileError("The Excel workbook could not be opened. Upload a valid, unencrypted .xlsx file.") from error
 
 
 def read_worksheet(workbook: pd.ExcelFile, sheet_name: str) -> pd.DataFrame:
-    """Use the first worksheet row as the header, retaining duplicate names."""
+    """Read stored values row by row and use the first row as the header."""
+    records = []
+    columns = 0
+    text_characters = 0
     try:
-        rows = pd.read_excel(workbook, sheet_name=sheet_name, header=None, dtype=object, keep_default_na=False)
+        sheet = workbook.book[sheet_name]
+        # Count actual cell positions instead of trusting the workbook's dimension hint.
+        sheet.reset_dimensions()
+        for row_number, row in enumerate(sheet.iter_rows(values_only=True), start=1):
+            width = len(row)
+            while width and row[width - 1] in (None, ""):
+                width -= 1
+            columns = max(columns, width)
+            _validate_table_size(row_number, columns)
+            values = ["" if value is None else value for value in row[:width]]
+            text_characters += sum(len(value) for value in values if isinstance(value, str))
+            if text_characters > MAX_XLSX_TEXT_CHARACTERS:
+                raise DataFileError("The selected worksheet contains too much text. Split it into smaller sheets.")
+            records.append(values)
+    except DataFileError:
+        raise
     except EXCEL_READ_ERRORS as error:
         raise DataFileError("The selected worksheet could not be read. Try another sheet or save a fresh .xlsx copy.") from error
 
-    if rows.empty:
+    while records and not records[-1]:
+        records.pop()
+    if not records:
         raise DataFileError("The selected worksheet is empty. Select a sheet with a header row.")
 
-    data = rows.iloc[1:].reset_index(drop=True)
-    data.columns = [str(value) for value in rows.iloc[0]]
-    return data
+    header = [str(value) for value in records[0]] + [""] * (columns - len(records[0]))
+    return pd.DataFrame(
+        (row + [""] * (columns - len(row)) for row in records[1:]), columns=header, dtype=object
+    )
+
+
+def _csv_value(value: object) -> object:
+    if not isinstance(value, str):
+        return "" if pd.isna(value) else value
+
+    for character in value:
+        if character in "\t\r\n":
+            return f"'{value}"
+        if character.isspace() or unicodedata.category(character) in {"Cc", "Cf"}:
+            continue
+        if unicodedata.normalize("NFKC", character) in {"=", "+", "-", "@"}:
+            return f"'{value}"
+        break
+    return value
 
 
 def export_csv(data: pd.DataFrame) -> bytes:
-    """Encode a comma-separated copy with a UTF-8 signature for Excel."""
-    return data.to_csv(index=False, lineterminator="\n").encode("utf-8-sig")
+    """Quote fields and neutralize formula-like text in headers and cells."""
+    output = StringIO(newline="")
+    writer = csv.writer(output, quoting=csv.QUOTE_ALL)
+    rows = chain((data.columns,), data.itertuples(index=False, name=None))
+    for row in rows:
+        writer.writerow(_csv_value(value) for value in row)
+    return output.getvalue().encode("utf-8-sig")
 
 
 def _xlsx_value(sheet: Worksheet, value: object) -> object:

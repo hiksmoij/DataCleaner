@@ -6,3 +6,5 @@ __pycache__/
 # Private notes and local datasets
 /.private/
 /data/
+/.streamlit/secrets.toml
+/.env

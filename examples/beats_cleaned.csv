@@ -1,5 +1,5 @@
-﻿id,title,bpm,status
-B001,Beton,142,draft
-B002,Beton,136,ready
-B003,Nocny peron,,draft
-B004,Szkło,154,ready
+﻿"id","title","bpm","status"
+"B001","Beton","142","draft"
+"B002","Beton","136","ready"
+"B003","Nocny peron","","draft"
+"B004","Szkło","154","ready"
