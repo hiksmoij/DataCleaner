@@ -1,5 +1,6 @@
 # DataCleaner
 
+[![Open the live DataCleaner demo](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://datacleanerhiksmoij.streamlit.app/)
 [![CI](https://github.com/hiksmoij/DataCleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/hiksmoij/DataCleaner/actions/workflows/ci.yml)
 
 DataCleaner is a Streamlit app for reviewing and cleaning CSV and Excel files. Choose the cleaning rules, compare the original and cleaned tables, and download a separate copy.
@@ -26,7 +27,7 @@ python -m venv .venv
 & .\.venv\Scripts\python.exe -m streamlit run app.py --server.address=127.0.0.1
 ```
 
-On macOS or Linux, use `.venv/bin/python` in the same commands. Open [DataCleaner on your computer](http://127.0.0.1:8501) and press **Ctrl+C** in the terminal when you finish.
+On macOS or Linux, use `python3` to create the virtual environment and replace `& .\.venv\Scripts\python.exe` with `.venv/bin/python` in the last two lines. Open [DataCleaner on your computer](http://127.0.0.1:8501) and press **Ctrl+C** in the terminal when you finish.
 
 ## File formats and limits
 
@@ -44,7 +45,7 @@ On a hosted copy, uploaded files are sent to the server for processing in memory
 ## Deploy on Streamlit Community Cloud
 
 1. Sign in at [Streamlit Community Cloud](https://share.streamlit.io/) with GitHub and connect access to public repositories if prompted.
-2. Choose **Create app**, then **Yup, I have an app**. Select `hiksmoij/DataCleaner` as the repository, `main` as the branch, and `app.py` as the main file. The **Paste GitHub URL** option takes the [link to the app entry point](https://github.com/hiksmoij/DataCleaner/blob/main/app.py).
+2. Choose **Create app**, then **Deploy from repo**. Select `hiksmoij/DataCleaner` as the repository, `main` as the branch, and `app.py` as the main file. The **Paste GitHub URL** option takes the [link to the app entry point](https://github.com/hiksmoij/DataCleaner/blob/main/app.py).
 3. Choose Python **3.12** in **Advanced settings**. The app uses the project's `requirements.txt` and `.streamlit/config.toml`. Leave the secrets field empty and choose **Deploy**.
 4. Open the resulting `streamlit.app` URL in a private window. Load the sample and verify the **6 → 4** row count and a working download before sharing the URL.
 
