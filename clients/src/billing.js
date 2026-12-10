@@ -12,7 +12,8 @@ function assertBilling(ok, status, message) {
 }
 
 export function billingConfig(env) {
-  const sandbox = env.BILLING_MODE === "sandbox" && /^(?:sk|rk)_test_/u.test(env.STRIPE_TEST_KEY ?? "") &&
+  const sandbox = env.PORTAL_ENVIRONMENT === "sandbox" && env.BILLING_MODE === "sandbox" &&
+    /^(?:sk|rk)_test_/u.test(env.STRIPE_TEST_KEY ?? "") &&
     /^whsec_/u.test(env.STRIPE_TEST_WEBHOOK_SECRET ?? "");
   const term = env.STRIPE_TEST_INVOICE_TERM;
   const invoiceTerm = term === "lifetime" ? null : /^\d{1,4}$/u.test(term ?? "") && Number(term) >= 1 ? Number(term) : undefined;
@@ -102,7 +103,11 @@ export async function beginCheckout(env, account, products, plan, origin, now, s
     success_url: origin + "/invoice/account?checkout=success",
     cancel_url: origin + "/invoice/account?checkout=cancelled",
   };
-  if (plan === "suite") form["subscription_data[metadata][order_id]"] = order.id;
+  if (plan === "suite") {
+    form["subscription_data[metadata][order_id]"] = order.id;
+    const customer = stripeId(await billingCustomer(db, account.id), "cus_");
+    if (customer) form.customer = customer;
+  }
   const session = await stripe("checkout/sessions", form, "invoice-checkout-" + order.id);
   assertBilling(stripeId(session, "cs_test_") && session.client_reference_id === order.id && session.status === "open",
     502, "Stripe returned an unexpected test session.");
@@ -117,6 +122,18 @@ export async function billingCustomer(db, accountId) {
     SELECT customer_id FROM billing_orders WHERE account_id=? AND plan='suite' AND customer_id IS NOT NULL
     ORDER BY created_at DESC LIMIT 1
   `).bind(accountId).first("customer_id");
+}
+
+export async function billingStatus(db, accountId) {
+  const record = await db.prepare(`
+    SELECT state, customer_id, payment_status, cancellation_scheduled, cancellation_at
+    FROM billing_orders WHERE account_id=? AND plan='suite' AND (customer_id IS NOT NULL OR payment_status='failed')
+    ORDER BY created_at DESC LIMIT 1
+  `).bind(accountId).first();
+  return record ? {
+    canManage: Boolean(record.customer_id), state: record.state, payment: record.payment_status,
+    cancellationScheduled: Boolean(record.cancellation_scheduled), cancellationAt: record.cancellation_at,
+  } : null;
 }
 
 export async function openBillingPortal(env, account, origin, send = fetch) {
@@ -166,13 +183,15 @@ async function webhookPayload(request, secret, now) {
   return event;
 }
 
-function receiptStatements(db, order, reference, intent, expiry, starts, now, customer = null, subscription = null) {
+function receiptStatements(db, order, reference, intent, expiry, starts, now, eventAt, customer = null, subscription = null) {
   return [
     db.prepare(`
       UPDATE billing_orders SET state = CASE WHEN state = 'ended' THEN state
         WHEN plan = 'invoice' AND EXISTS (SELECT 1 FROM billing_refunds WHERE intent_id = ?) THEN 'refunded' ELSE 'paid' END,
-        customer_id = COALESCE(customer_id, ?), subscription_id = COALESCE(subscription_id, ?) WHERE id = ?
-    `).bind(intent, customer, subscription, order.id),
+        customer_id = COALESCE(customer_id, ?), subscription_id = COALESCE(subscription_id, ?),
+        payment_status = CASE WHEN payment_event_at <= ? THEN 'paid' ELSE payment_status END,
+        payment_event_at = MAX(payment_event_at, ?) WHERE id = ?
+    `).bind(intent, customer, subscription, eventAt, eventAt, order.id),
     db.prepare("INSERT OR IGNORE INTO billing_receipts(provider_reference,order_id,intent_id,expires_at) VALUES (?,?,?,?)")
       .bind(reference, order.id, intent, expiry),
     db.prepare(`
@@ -185,7 +204,7 @@ function receiptStatements(db, order, reference, intent, expiry, starts, now, cu
   ];
 }
 
-async function sessionPayment(db, stripe, object, eventType, now) {
+async function sessionPayment(db, stripe, object, eventType, now, eventAt) {
   const id = stripeId(object, "cs_test_");
   if (!id) return [];
   const session = await stripe("checkout/sessions/" + id + "?expand[]=line_items");
@@ -199,19 +218,24 @@ async function sessionPayment(db, stripe, object, eventType, now) {
   const intent = stripeId(session.payment_intent, "pi_");
   if (!intent || session.amount_total !== order.amount || session.currency !== order.currency ||
       session.line_items?.has_more || session.line_items?.data?.length !== 1 || line?.quantity !== 1 || line.price?.id !== order.price_id) return [];
-  return receiptStatements(db, order, id, intent, order.validity_days === null ? null : now + order.validity_days * DAY, now, now);
+  return receiptStatements(db, order, id, intent, order.validity_days === null ? null : now + order.validity_days * DAY, now, now, eventAt);
 }
 
-async function subscriptionPayment(db, stripe, object, now) {
+async function suiteOrder(db, subscription, id) {
+  const order = await db.prepare("SELECT * FROM billing_orders WHERE id=? AND plan='suite'")
+    .bind(subscription.metadata?.order_id ?? "").first();
+  return order && (!order.subscription_id || order.subscription_id === id) ? order : null;
+}
+
+async function subscriptionPayment(db, stripe, object, now, eventAt) {
   const id = stripeId(object, "in_");
   if (!id) return [];
   const invoice = await stripe("invoices/" + id);
   const subscriptionId = stripeId(invoice.parent?.subscription_details?.subscription, "sub_");
   if (!subscriptionId || invoice.status !== "paid") return [];
   const subscription = await stripe("subscriptions/" + subscriptionId);
-  const order = await db.prepare("SELECT * FROM billing_orders WHERE id=? AND plan='suite'")
-    .bind(subscription.metadata?.order_id ?? "").first();
-  if (!order || (order.subscription_id && order.subscription_id !== subscriptionId) ||
+  const order = await suiteOrder(db, subscription, subscriptionId);
+  if (!order ||
       !["active", "past_due"].includes(subscription.status) ||
       invoice.amount_paid !== order.amount || invoice.currency !== order.currency ||
       !stripeId(invoice.customer, "cus_") || stripeId(invoice.customer, "cus_") !== stripeId(subscription.customer, "cus_")) return [];
@@ -225,18 +249,41 @@ async function subscriptionPayment(db, stripe, object, now) {
   const intent = stripeId(payment?.payment?.payment_intent, "pi_");
   if (payments.has_more || payments.data?.length !== 1 || !intent || payment.status !== "paid" ||
       payment.amount_paid !== order.amount || payment.currency !== order.currency || stripeId(payment.invoice, "in_") !== id) return [];
-  return receiptStatements(db, order, id, intent, end, start, now, stripeId(invoice.customer, "cus_"), subscriptionId);
+  return receiptStatements(db, order, id, intent, end, start, now, eventAt, stripeId(invoice.customer, "cus_"), subscriptionId);
 }
 
-async function subscriptionEnded(db, stripe, object, now) {
+async function failedSubscriptionPayment(db, stripe, object, eventAt) {
+  const id = stripeId(object, "in_");
+  if (!id) return [];
+  const invoice = await stripe("invoices/" + id);
+  const subscriptionId = stripeId(invoice.parent?.subscription_details?.subscription, "sub_");
+  if (!subscriptionId || !["open", "uncollectible"].includes(invoice.status)) return [];
+  const subscription = await stripe("subscriptions/" + subscriptionId);
+  const order = await suiteOrder(db, subscription, subscriptionId);
+  if (!order) return [];
+  return [db.prepare(`
+    UPDATE billing_orders SET payment_status='failed', payment_event_at=?
+    WHERE id=? AND state NOT IN ('ended','refunded') AND payment_event_at<=?
+  `).bind(eventAt, order.id, eventAt)];
+}
+
+async function subscriptionChanged(db, stripe, object, now) {
   const id = stripeId(object, "sub_");
   if (!id) return [];
   const subscription = await stripe("subscriptions/" + id);
-  if (subscription.status !== "canceled") return [];
+  const order = await suiteOrder(db, subscription, id);
+  if (!order) return [];
+  if (subscription.status !== "canceled") {
+    const cancellationAt = Number.isSafeInteger(subscription.cancel_at) ? subscription.cancel_at * 1000 : null;
+    return [db.prepare(`
+      UPDATE billing_orders SET cancellation_scheduled=?, cancellation_at=?
+      WHERE id=? AND state!='ended'
+    `).bind(Number(Boolean(subscription.cancel_at_period_end || cancellationAt)), cancellationAt, order.id)];
+  }
   return [
-    db.prepare(`UPDATE billing_orders SET state='ended' WHERE subscription_id=? OR
-      (id=? AND plan='suite' AND (subscription_id IS NULL OR subscription_id=?))`)
-      .bind(id, subscription.metadata?.order_id ?? "", id),
+    db.prepare(`
+      UPDATE billing_orders SET state='ended', cancellation_scheduled=0, cancellation_at=NULL WHERE id=?
+    `).bind(order.id),
     db.prepare(`UPDATE product_grants SET revoked_at=COALESCE(revoked_at,?) WHERE id IN (
       SELECT 'stripe:' || provider_reference FROM billing_receipts JOIN billing_orders ON order_id=billing_orders.id
       WHERE subscription_id=?)`).bind(now, id),
@@ -268,12 +315,16 @@ export async function receiveStripeEvent(env, request, now, send = fetch) {
   if (await db.prepare("SELECT id FROM billing_events WHERE id=?").bind(event.id).first()) return;
   const stripe = provider(env, send);
   const object = event.data.object;
+  const eventAt = Number.isSafeInteger(event.created) ? event.created * 1000 : now;
   let work = [];
   if (["checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.expired"].includes(event.type)) {
-    work = await sessionPayment(db, stripe, object, event.type, now);
+    work = await sessionPayment(db, stripe, object, event.type, now, eventAt);
   }
-  if (event.type === "invoice.paid") work = await subscriptionPayment(db, stripe, object, now);
-  if (event.type === "customer.subscription.deleted") work = await subscriptionEnded(db, stripe, object, now);
+  if (event.type === "invoice.paid") work = await subscriptionPayment(db, stripe, object, now, eventAt);
+  if (event.type === "invoice.payment_failed") work = await failedSubscriptionPayment(db, stripe, object, eventAt);
+  if (["customer.subscription.updated", "customer.subscription.deleted"].includes(event.type)) {
+    work = await subscriptionChanged(db, stripe, object, now);
+  }
   if (["charge.refunded", "refund.updated"].includes(event.type)) work = await refundStatements(db, stripe, object, now);
   await db.batch([...work, db.prepare("INSERT OR IGNORE INTO billing_events(id,type,received_at) VALUES (?,?,?)")
     .bind(event.id, event.type, now)]);

@@ -3,14 +3,14 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { beginCheckout, billingConfig, openBillingPortal, receiveStripeEvent } from "../src/billing.js";
+import { beginCheckout, billingConfig, billingStatus, openBillingPortal, receiveStripeEvent } from "../src/billing.js";
 import { productAccess } from "../src/products.js";
 
 const now = Date.parse("2026-12-09T12:00:00Z");
 const account = { id: "fixture-account", role: "client", expires_at: null };
 const origin = "https://portal.example.invalid";
 const sandbox = {
-  BILLING_MODE: "sandbox", STRIPE_TEST_KEY: "sk_test_fixture",
+  PORTAL_ENVIRONMENT: "sandbox", BILLING_MODE: "sandbox", STRIPE_TEST_KEY: "sk_test_fixture",
   STRIPE_TEST_WEBHOOK_SECRET: "whsec_fixture",
   STRIPE_TEST_SUITE_PRICE: "price_suite", STRIPE_TEST_INVOICE_PRICE: "price_invoice",
   STRIPE_TEST_INVOICE_TERM: "lifetime",
@@ -19,7 +19,7 @@ const sandbox = {
 function fixture(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
-  for (const migration of ["0001_accounts_and_licenses.sql", "0002_ecosystem.sql"]) {
+  for (const migration of ["0001_accounts_and_licenses.sql", "0002_ecosystem.sql", "0003_customer_operations.sql"]) {
     sqlite.exec(readFileSync(new URL("../migrations/" + migration, import.meta.url), "utf8"));
   }
   sqlite.prepare("INSERT INTO accounts (id,login,code_hash,role) VALUES (?,?,?,'client')")
@@ -101,6 +101,7 @@ test("disabled or live checkout credentials never call the provider", async (t) 
   const f = fixture(t);
   const env = { ...f.env, STRIPE_TEST_KEY: "sk_live_invalid_fixture" };
   assert.equal(billingConfig(env).sandbox, false);
+  assert.equal(billingConfig({ ...f.env, PORTAL_ENVIRONMENT: "public" }).sandbox, false);
   await assert.rejects(beginCheckout(env, account, await productAccess(f.DB, account, now),
     "suite", origin, now, f.send), { status: 503 });
   await assert.rejects(receiveStripeEvent(env, event("invoice.paid", {}, "disabled"), now, f.send), { status: 503 });
@@ -180,11 +181,13 @@ test("subscription renewals grant both tools through the paid period and cancell
   }));
   await receiveStripeEvent(f.env, event("invoice.payment_failed", { id: invoice.id }, "failed"), now, f.send);
   assert.equal((await access()).suite.active, false);
+  assert.equal((await billingStatus(f.DB, account.id)).payment, "failed");
   invoice.status = "paid";
   await receiveStripeEvent(f.env, event("invoice.paid", { id: invoice.id }, "paid_outside"), now, f.send);
   assert.equal((await access()).suite.active, false);
   recordedPayment = true;
   await receiveStripeEvent(f.env, event("invoice.paid", { id: invoice.id }, "start"), now, f.send);
+  assert.equal((await billingStatus(f.DB, account.id)).payment, "paid");
   assert.equal((await access()).datacleaner.active, true);
   assert.equal((await access())["invoice-extractor"].active, true);
   assert.equal((await access(now + 61_000)).suite.active, false);
@@ -197,6 +200,11 @@ test("subscription renewals grant both tools through the paid period and cancell
   f.response.set("billing_portal/sessions", { livemode: false, url: "https://billing.stripe.com/p/session/fixture" });
   assert.deepEqual(await openBillingPortal(f.env, account, origin, f.send),
     { url: "https://billing.stripe.com/p/session/fixture" });
+  subscription.cancel_at_period_end = true;
+  subscription.cancel_at = now / 1000 + 160;
+  await receiveStripeEvent(f.env, event("customer.subscription.updated", { id: subscription.id }, "scheduled"), now, f.send);
+  assert.equal((await billingStatus(f.DB, account.id)).cancellationAt, now + 160_000);
+  assert.equal((await access(now + 61_000)).suite.active, true);
   subscription.status = "canceled";
   await receiveStripeEvent(f.env, event("customer.subscription.deleted", { id: subscription.id }, "ended"), now, f.send);
   assert.equal((await access()).suite.active, false);

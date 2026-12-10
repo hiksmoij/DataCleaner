@@ -1,3 +1,4 @@
+PORTAL_ENVIRONMENT=sandbox
 BILLING_MODE=sandbox
 STRIPE_TEST_KEY=<test-only secret or restricted key>
 STRIPE_TEST_WEBHOOK_SECRET=<signing secret for the test destination>

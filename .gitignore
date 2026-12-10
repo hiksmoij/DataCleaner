@@ -16,6 +16,7 @@ __pycache__/
 /clients/.dev.vars*
 /clients/.env*
 /clients/wrangler.production.json
+/clients/wrangler.sandbox.json
 /clients/public/cleaner/
 /clients/public/invoice/
 !/clients/.dev.vars.example

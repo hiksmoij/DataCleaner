@@ -19,7 +19,8 @@
   <main>
     <section class="intro">
       <h1>Strefa klientów</h1>
-      <p>Serwer obsługuje konto, sesję i status licencji. Pliki otwieraj w osobnym narzędziu publicznym.</p>
+      <p>Jedno konto do DataCleanera i Invoice Extractora. Narzędzia przetwarzają pliki w przeglądarce.</p>
+      <p class="environment" id="sandbox-banner" hidden>Środowisko testowe. Używaj fikcyjnych danych i kart testowych Stripe.</p>
     </section>
     <p id="notice" role="status"></p>
     <p id="error" role="alert"></p>
@@ -43,6 +44,26 @@
         <button id="download" type="button" class="primary">Pobierz potwierdzenie licencji</button>
       </section>
       <section id="admin" class="cards" hidden>
+        <section class="card fields" aria-labelledby="admin-title">
+          <div class="account">
+            <h2 id="admin-title">Panel administratora</h2>
+            <a href="https://dashboard.stripe.com/" target="_blank" rel="noopener noreferrer">Otwórz Stripe ↗</a>
+          </div>
+          <p>Wyszukaj klienta, sprawdź jego dostęp, a następnie zarządzaj licencjami.</p>
+          <form id="customer-search" class="search">
+            <label>Identyfikator lub jego fragment
+              <input id="customer-query" type="search" maxlength="40" autocapitalize="off" autocomplete="off" spellcheck="false">
+            </label>
+            <button type="submit">Szukaj</button>
+          </form>
+          <div class="account">
+            <p id="customer-results" role="status"></p>
+            <div class="actions">
+              <button id="customer-prev" type="button" disabled>Poprzednia</button>
+              <button id="customer-next" type="button" disabled>Następna</button>
+            </div>
+          </div>
+        </section>
         <form class="card fields" id="create-account">
           <h2>Utwórz konto klienta</h2>
           <label>Identyfikator klienta
@@ -57,8 +78,21 @@
           <button id="hide-code" type="button">Ukryj kod</button>
         </div>
         <form class="card fields" id="assign">
-          <h2>Zarządzaj licencjami</h2>
+          <h2>Wybierz klienta</h2>
           <label>Konto klienta <select name="account" id="account-select" required></select></label>
+          <p id="customer-account-state"></p>
+          <div class="actions"><button id="customer-suspend" type="button">Zawieś konto</button></div>
+          <section id="customer-detail" class="fields customer-detail" aria-label="Dostęp i rozliczenia klienta" hidden>
+            <h3>Dostęp do narzędzi</h3>
+            <ul id="customer-products"></ul>
+            <h3>Rozliczenia</h3>
+            <ul id="customer-billing"></ul>
+            <details>
+              <summary>Historia działań administratora</summary>
+              <ol id="customer-activity"></ol>
+            </details>
+          </section>
+          <h3>Licencja DataCleaner</h3>
           <p id="selected-license"></p>
           <label>Ważna do (czas lokalny na urządzeniu) <input name="expiry" id="expiry" type="datetime-local" required></label>
           <div class="actions">
@@ -68,8 +102,7 @@
           </div>
         </form>
         <form class="card fields" id="product-access">
-          <h2>Dodatkowe uprawnienia</h2>
-          <p>Wybierz konto w sekcji licencji.</p>
+          <h2>Ręczne uprawnienia do produktów</h2>
           <label>Produkt <select id="grant-product">
             <option value="invoice-extractor">Invoice Extractor</option>
             <option value="suite">Zestaw narzędzi</option>

@@ -11,6 +11,8 @@
     "test": "node --test test/billing.test.js test/portal.test.js",
     "predeploy": "npm run build",
     "deploy": "node deploy.mjs",
+    "predeploy:sandbox": "npm run build",
+    "deploy:sandbox": "node deploy.mjs --sandbox",
     "admin": "node create-admin.mjs"
   },
   "devDependencies": {

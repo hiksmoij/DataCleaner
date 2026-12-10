@@ -1,5 +1,6 @@
-import { beginCheckout, billingConfig, billingCustomer, BillingError, openBillingPortal, receiveStripeEvent } from "./billing.js";
+import { beginCheckout, billingConfig, billingStatus, BillingError, openBillingPortal, receiveStripeEvent } from "./billing.js";
 import { legacyLicense, productAccess } from "./products.js";
+import { auditCustomerAction, customerDetails, listCustomers } from "./customers.js";
 
 const COOKIE = "__Host-dc-session";
 const SESSION_SECONDS = 12 * 60 * 60;
@@ -85,7 +86,7 @@ async function signIn(request, env, now) {
   const token = randomToken();
   const session = await env.DB.prepare(`
     INSERT INTO sessions (token_hash, account_id, expires_at)
-    SELECT ?, id, ? FROM accounts WHERE login = ? AND code_hash = ?
+    SELECT ?, id, ? FROM accounts WHERE login = ? AND code_hash = ? AND suspended_at IS NULL
     RETURNING account_id
   `).bind(await digest(token), now + SESSION_SECONDS * 1000, login, await digest(code)).first();
   if (!session) throw new HttpError(401, "Sprawdź identyfikator i kod dostępu.");
@@ -101,7 +102,7 @@ async function currentAccount(request, db, now) {
     FROM sessions
     JOIN accounts ON accounts.id = sessions.account_id
     LEFT JOIN licenses ON licenses.account_id = accounts.id
-    WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+    WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND accounts.suspended_at IS NULL
   `).bind(await digest(token), now).first();
   if (!account) throw new HttpError(401, "Zaloguj się ponownie.");
   return account;
@@ -145,7 +146,7 @@ async function ecosystemIdentity(request, env, action, account) {
   const accessCode = randomToken();
   const replacement = await digest(accessCode);
   const [reset] = await db.batch([
-    db.prepare(`UPDATE accounts SET code_hash=? WHERE login=? AND role='client'
+    db.prepare(`UPDATE accounts SET code_hash=? WHERE login=? AND role='client' AND suspended_at IS NULL
       AND id=(SELECT account_id FROM account_recovery WHERE token_hash=?)`).bind(replacement, login, currentHash),
     db.prepare("DELETE FROM sessions WHERE account_id=(SELECT id FROM accounts WHERE login=? AND code_hash=?)")
       .bind(login, replacement),
@@ -157,33 +158,29 @@ async function ecosystemIdentity(request, env, action, account) {
 }
 
 async function targetClient(db, accountId) {
-  if (typeof accountId !== "string" ||
-      !(await db.prepare("SELECT id FROM accounts WHERE id = ? AND role = 'client'").bind(accountId).first())) {
+  const customer = typeof accountId === "string" && await db.prepare(`
+    SELECT accounts.id, accounts.login, accounts.role, accounts.suspended_at, licenses.expires_at, licenses.revoked_at
+    FROM accounts LEFT JOIN licenses ON licenses.account_id=accounts.id WHERE accounts.id=? AND accounts.role='client'
+  `).bind(accountId).first();
+  if (!customer) {
     throw new HttpError(404, "Wybierz istniejące konto klienta.");
   }
-  return accountId;
+  return customer;
 }
 
-async function adminAction(request, db, path, now) {
+async function adminAction(request, db, path, now, admin, sandbox) {
+  const parameters = new URL(request.url).searchParams;
   if (path === "GET /api/admin/accounts") {
-    const { results } = await db.prepare(`
-      SELECT accounts.id, accounts.login, licenses.expires_at, licenses.revoked_at
-      FROM accounts LEFT JOIN licenses ON licenses.account_id = accounts.id
-      WHERE accounts.role = 'client' ORDER BY accounts.login
-    `).all();
-    const manual = new Map();
-    const { results: grants } = await db.prepare(`
-      SELECT account_id, product, expires_at, revoked_at FROM product_grants WHERE source = 'manual'
-    `).all();
-    for (const grant of grants) {
-      if (!manual.has(grant.account_id)) manual.set(grant.account_id, {});
-      const status = grant.revoked_at !== null ? "revoked" :
-        grant.expires_at !== null && grant.expires_at <= now ? "expired" : "active";
-      manual.get(grant.account_id)[grant.product] = { status, expiresAt: grant.expires_at };
+    const filter = (parameters.get("q") || "").trim().toLowerCase();
+    const page = Number(parameters.get("page") || 1);
+    if (!/^[a-z0-9._-]{0,40}$/u.test(filter) || !Number.isSafeInteger(page) || page < 1 || page > 100_000) {
+      throw new HttpError(400, "Sprawdź identyfikator klienta i numer strony.");
     }
-    return json({ accounts: results.map((item) => ({
-      id: item.id, login: item.login, license: legacyLicense(item, now), grants: manual.get(item.id) ?? {},
-    })) });
+    return json(await listCustomers(db, filter, page, now));
+  }
+  if (path === "GET /api/admin/customer") {
+    const customer = await targetClient(db, parameters.get("accountId"));
+    return json(await customerDetails(db, customer, now, sandbox));
   }
   if (path === "POST /api/admin/accounts") {
     const { login } = await readJson(request);
@@ -192,11 +189,13 @@ async function adminAction(request, db, path, now) {
     }
     const code = randomToken();
     const id = crypto.randomUUID();
-    const account = await db.prepare(`
-      INSERT INTO accounts (id, login, code_hash, role) VALUES (?, ?, ?, 'client')
-      ON CONFLICT(login) DO NOTHING RETURNING id
-    `).bind(id, login, await digest(code)).first();
-    if (!account) throw new HttpError(409, "Podany identyfikator jest już używany.");
+    const [account] = await db.batch([
+      db.prepare(`
+        INSERT INTO accounts (id, login, code_hash, role) VALUES (?, ?, ?, 'client') ON CONFLICT(login) DO NOTHING
+      `).bind(id, login, await digest(code)),
+      auditCustomerAction(db, admin.id, id, "created", now),
+    ]);
+    if (!account.meta.changes) throw new HttpError(409, "Podany identyfikator jest już używany.");
     return json({ id, login, code }, 201);
   }
   if (path === "PUT /api/admin/license") {
@@ -205,17 +204,22 @@ async function adminAction(request, db, path, now) {
       throw new HttpError(400, "Ustaw datę ważności w przyszłości.");
     }
     await targetClient(db, accountId);
-    await db.prepare(`
-      INSERT INTO licenses (account_id, expires_at, revoked_at) VALUES (?, ?, NULL)
-      ON CONFLICT(account_id) DO UPDATE SET expires_at = excluded.expires_at, revoked_at = NULL
-    `).bind(accountId, expiresAt).run();
+    await db.batch([
+      db.prepare(`
+        INSERT INTO licenses (account_id, expires_at, revoked_at) VALUES (?, ?, NULL)
+        ON CONFLICT(account_id) DO UPDATE SET expires_at = excluded.expires_at, revoked_at = NULL
+      `).bind(accountId, expiresAt),
+      auditCustomerAction(db, admin.id, accountId, "grant", now, "datacleaner", expiresAt),
+    ]);
     return json({ status: "active", expiresAt });
   }
   if (path === "DELETE /api/admin/license") {
     const { accountId } = await readJson(request);
     await targetClient(db, accountId);
-    await db.prepare("UPDATE licenses SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL")
-      .bind(now, accountId).run();
+    await db.batch([
+      db.prepare("UPDATE licenses SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL").bind(now, accountId),
+      auditCustomerAction(db, admin.id, accountId, "revoke", now, "datacleaner"),
+    ]);
     return json({ revoked: true });
   }
   if (path === "PUT /api/admin/product-access" || path === "DELETE /api/admin/product-access") {
@@ -224,16 +228,22 @@ async function adminAction(request, db, path, now) {
     if (!["datacleaner", "invoice-extractor", "suite"].includes(product)) throw new HttpError(400, "Choose a product.");
     const id = "manual:" + accountId + ":" + product;
     if (request.method === "DELETE") {
-      await db.prepare("UPDATE product_grants SET revoked_at=COALESCE(revoked_at,?) WHERE id=?").bind(now, id).run();
+      await db.batch([
+        db.prepare("UPDATE product_grants SET revoked_at=COALESCE(revoked_at,?) WHERE id=?").bind(now, id),
+        auditCustomerAction(db, admin.id, accountId, "revoke", now, product),
+      ]);
       return json({ revoked: true });
     }
     if (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt > 253402300799999)) {
       throw new HttpError(400, "Choose a future expiry or lifetime access.");
     }
-    await db.prepare(`
-      INSERT INTO product_grants(id,account_id,product,source,starts_at,expires_at) VALUES (?,?,?,'manual',?,?)
-      ON CONFLICT(id) DO UPDATE SET starts_at=excluded.starts_at, expires_at=excluded.expires_at, revoked_at=NULL
-    `).bind(id, accountId, product, now, expiresAt).run();
+    await db.batch([
+      db.prepare(`
+        INSERT INTO product_grants(id,account_id,product,source,starts_at,expires_at) VALUES (?,?,?,'manual',?,?)
+        ON CONFLICT(id) DO UPDATE SET starts_at=excluded.starts_at, expires_at=excluded.expires_at, revoked_at=NULL
+      `).bind(id, accountId, product, now, expiresAt),
+      auditCustomerAction(db, admin.id, accountId, "grant", now, product, expiresAt),
+    ]);
     return json({ product, expiresAt });
   }
   if (path === "POST /api/admin/rotate") {
@@ -244,8 +254,22 @@ async function adminAction(request, db, path, now) {
       db.prepare("UPDATE accounts SET code_hash = ? WHERE id = ? AND role = 'client'").bind(await digest(code), accountId),
       db.prepare("DELETE FROM sessions WHERE account_id = ?").bind(accountId),
       db.prepare("DELETE FROM account_recovery WHERE account_id = ?").bind(accountId),
+      auditCustomerAction(db, admin.id, accountId, "rotated", now),
     ]);
     return json({ code });
+  }
+  if (path === "PUT /api/admin/customer-status") {
+    const { accountId, suspended } = await readJson(request);
+    const customer = await targetClient(db, accountId);
+    if (typeof suspended !== "boolean") throw new HttpError(400, "Wybierz stan konta.");
+    if ((customer.suspended_at !== null) === suspended) return json({ suspended });
+    const work = [
+      db.prepare("UPDATE accounts SET suspended_at = ? WHERE id = ? AND role = 'client'").bind(suspended ? now : null, accountId),
+      auditCustomerAction(db, admin.id, accountId, suspended ? "suspended" : "resumed", now),
+    ];
+    if (suspended) work.push(db.prepare("DELETE FROM sessions WHERE account_id=?").bind(accountId));
+    await db.batch(work);
+    return json({ suspended });
   }
   throw new HttpError(404, "Nie znaleziono tej funkcji.");
 }
@@ -266,7 +290,7 @@ export default {
         throw new HttpError(403, "Otwórz strefę klienta bezpośrednio w przeglądarce.");
       }
       if (path === "GET /api/ready") {
-        await env.DB.prepare("SELECT 1 FROM product_grants LIMIT 1").first();
+        await env.DB.prepare("SELECT 1 FROM admin_activity LIMIT 1").first();
         return json({ ready: true });
       }
       if (path === "POST /api/login") return await signIn(request, env, now);
@@ -285,17 +309,20 @@ export default {
           if (error instanceof HttpError && error.status === 401) return null;
           throw error;
         });
+        const subscription = billing.sandbox && account?.role === "client" ? await billingStatus(env.DB, account.id) : null;
         return json({
           account: account ? { login: account.login, role: account.role } : null,
+          environment: env.PORTAL_ENVIRONMENT === "sandbox" ? "sandbox" : "public",
           products: await productAccess(env.DB, account, now, billing.sandbox),
           checkout: { suite: billing.suite, invoice: billing.invoice },
-          canManageBilling: billing.sandbox && account?.role === "client" && Boolean(await billingCustomer(env.DB, account.id)),
+          canManageBilling: Boolean(subscription?.canManage),
+          subscription,
         });
       }
       const account = await currentAccount(request, env.DB, now);
       if (pathname.startsWith("/api/admin/")) {
         if (account.role !== "admin") throw new HttpError(403, "Ta funkcja wymaga uprawnień administratora.");
-        return await adminAction(request, env.DB, path, now);
+        return await adminAction(request, env.DB, path, now, account, billing.sandbox);
       }
       if (path === "POST /api/ecosystem/recovery-code") return await ecosystemIdentity(request, env, "recovery-code", account);
       const products = await productAccess(env.DB, account, now, billing.sandbox);

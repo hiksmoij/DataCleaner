@@ -14,7 +14,7 @@ function choose(grants) {
 }
 
 export async function productAccess(db, account, now, allowTest = false) {
-  if (!account || account.role !== "client") {
+  if (!account || account.role !== "client" || account.suspended_at != null) {
     return { datacleaner: noAccess(), "invoice-extractor": noAccess(), suite: noAccess() };
   }
   const { results } = await db.prepare(`

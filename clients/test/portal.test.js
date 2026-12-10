@@ -253,6 +253,30 @@ test("shared recovery preserves product-specific, bundled and lifetime access wi
   assert.equal((await grant(administrator, "DELETE", "suite")).status(), 200);
   assert.equal((await customer.request.get(api("cleaner/authorize"))).status(), 403);
 
+  assert.equal((await customer.request.get(api("admin/customer?accountId=" + accountId))).status(), 403);
+  assert.equal((await administrator.request.put(api("admin/customer-status"), {
+    headers, data: { accountId, suspended: "false" },
+  })).status(), 400);
+  const adminPage = await administrator.newPage();
+  await adminPage.goto(portalUrl);
+  await adminPage.getByRole("heading", { name: "Panel administratora", exact: true }).waitFor();
+  await adminPage.locator("#customer-query").fill(login);
+  await adminPage.getByRole("button", { name: "Szukaj", exact: true }).click();
+  await adminPage.locator("#customer-results").filter({ hasText: "Znaleziono 1" }).waitFor();
+  await adminPage.locator("#customer-products").filter({ hasText: "Invoice Extractor · Aktywny" }).waitFor();
+  adminPage.once("dialog", (dialog) => dialog.accept());
+  await adminPage.getByRole("button", { name: "Zawieś konto", exact: true }).click();
+  await adminPage.locator("#customer-account-state").filter({ hasText: "Konto zawieszone" }).waitFor();
+  assert.equal((await customer.request.get(api("invoice/authorize"))).status(), 401);
+  assert.equal((await sign(codes.accessCode)).status(), 401);
+  await adminPage.getByRole("button", { name: "Przywróć konto", exact: true }).click();
+  await adminPage.locator("#customer-account-state").filter({ hasText: "Konto aktywne" }).waitFor();
+  await adminPage.getByText("Historia działań administratora", { exact: true }).click();
+  await adminPage.locator("#customer-activity").filter({ hasText: "Przywrócono konto" }).waitFor();
+  assert.equal((await customer.request.get(api("invoice/authorize"))).status(), 401);
+  assert.equal((await sign(codes.accessCode)).status(), 200);
+  assert.equal((await customer.request.get(api("invoice/authorize"))).status(), 200);
+
   const recovered = await customer.request.post(api("ecosystem/recover"), { headers, data: { login, code: codes.recoveryCode } });
   assert.equal(recovered.status(), 200);
   assert.equal((await customer.request.get(api("invoice/authorize"))).status(), 401);

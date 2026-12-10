@@ -1,6 +1,21 @@
 import { access, readFile, writeFile } from "node:fs/promises";
 import { wrangler } from "./wrangler-cli.mjs";
 
+const sandbox = process.argv[2] === "--sandbox";
+if (process.argv[2] && !sandbox) throw new Error("Use --sandbox for the separate test deployment.");
+const name = sandbox ? "datacleaner-sandbox" : "datacleaner-clients";
+const config = sandbox ? "wrangler.sandbox.json" : "wrangler.production.json";
+const configUrl = new URL(config, import.meta.url);
+const deployment = JSON.parse(await readFile(new URL("./wrangler.jsonc", import.meta.url), "utf8"));
+if (sandbox) {
+  const suitePrice = process.env.DATACLEANER_SANDBOX_SUITE_PRICE;
+  if (!/^price_[A-Za-z0-9]+$/u.test(suitePrice ?? "")) throw new Error("Set DATACLEANER_SANDBOX_SUITE_PRICE to the Sandbox price ID.");
+  deployment.name = name;
+  deployment.vars = { PORTAL_ENVIRONMENT: "sandbox", BILLING_MODE: "sandbox", STRIPE_TEST_SUITE_PRICE: suitePrice };
+  deployment.d1_databases[0].database_name = name;
+  deployment.ratelimits[0].namespace_id = "718382";
+}
+
 await access(new URL("./public/invoice/workspace/app.js", import.meta.url)).catch(() => {
   throw new Error("Stage the tested Invoice Extractor build from its repository before deploying the portal.");
 });
@@ -47,9 +62,6 @@ if (!domain?.subdomain) {
   domain = await cloudflare("/workers/subdomain", "PUT", { subdomain });
 }
 
-const config = "wrangler.production.json";
-const configUrl = new URL(config, import.meta.url);
-const deployment = JSON.parse(await readFile(new URL("./wrangler.jsonc", import.meta.url), "utf8"));
 let previousBindings = [];
 try {
   const previous = JSON.parse(await readFile(configUrl, "utf8"));
@@ -63,7 +75,7 @@ for (const binding of deployment.d1_databases) {
     candidate.binding === binding.binding && candidate.database_name === binding.database_name);
   const existing = databases.find((database) => database.name === binding.database_name);
   if (saved?.database_id && saved.database_id !== existing?.uuid) {
-    throw new Error("The existing D1 database does not match the saved production binding.");
+    throw new Error("The existing D1 database does not match the saved " + name + " binding.");
   }
   if (existing?.uuid) {
     binding.database_id = existing.uuid;
@@ -78,7 +90,7 @@ if (existingDatabase) wrangler(migrations, { accountId });
 wrangler(["deploy", "--config", config], { accountId });
 if (!existingDatabase) wrangler(migrations, { accountId });
 
-const url = "https://datacleaner-clients." + domain.subdomain + ".workers.dev/";
+const url = "https://" + name + "." + domain.subdomain + ".workers.dev/";
 const deadline = Date.now() + 120_000;
 while (Date.now() < deadline) {
   const result = await fetch(url + "api/ready", { signal: AbortSignal.timeout(5000) }).catch(() => null);
