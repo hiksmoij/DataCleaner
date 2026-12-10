@@ -64,7 +64,8 @@ function showEntries(id, entries) {
 function describeProduct(product) {
   if (!product?.active) return "Brak dostępu";
   const term = product.expiresAt === null ? "bezterminowo" : "do " + dateFormat.format(product.expiresAt);
-  const source = { manual: "przyznano ręcznie", "existing-license": "licencja DataCleaner", "stripe-test": "Stripe Sandbox" };
+  const source = { manual: "przyznano ręcznie", "existing-license": "licencja DataCleaner",
+    "stripe-test": "Stripe Sandbox", "stripe-live": "subskrypcja Stripe" };
   return "Aktywny " + term + " · " + (source[product.source] || "licencja");
 }
 
@@ -72,7 +73,8 @@ function describePayment(payment) {
   const money = new Intl.NumberFormat("pl-PL", { style: "currency", currency: payment.currency.toUpperCase() });
   const amount = payment.amount / (10 ** money.resolvedOptions().maximumFractionDigits);
   const description = [payment.plan === "suite" ? "Zestaw narzędzi" : "Invoice Extractor", money.format(amount)];
-  description.push(payment.paymentStatus === "failed" && payment.state !== "ended" ? "Ostatnia płatność nieudana" : billingStates[payment.state]);
+  const recentPayment = { failed: "Ostatnia płatność nieudana", refunded: "Ostatnia płatność zwrócona", disputed: "Spór o ostatnią płatność" };
+  description.push(payment.state !== "ended" && recentPayment[payment.paymentStatus] || billingStates[payment.state]);
   if (payment.cancellationScheduled) {
     description.push(payment.cancellationAt ? "Koniec " + dateFormat.format(payment.cancellationAt) : "Koniec po opłaconym okresie");
   }

@@ -7,6 +7,7 @@ const name = sandbox ? "datacleaner-sandbox" : "datacleaner-clients";
 const config = sandbox ? "wrangler.sandbox.json" : "wrangler.production.json";
 const configUrl = new URL(config, import.meta.url);
 const deployment = JSON.parse(await readFile(new URL("./wrangler.jsonc", import.meta.url), "utf8"));
+deployment.vars = { PORTAL_ENVIRONMENT: "public" };
 if (sandbox) {
   const suitePrice = process.env.DATACLEANER_SANDBOX_SUITE_PRICE;
   if (!/^price_[A-Za-z0-9]+$/u.test(suitePrice ?? "")) throw new Error("Set DATACLEANER_SANDBOX_SUITE_PRICE to the Sandbox price ID.");

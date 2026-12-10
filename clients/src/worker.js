@@ -168,7 +168,7 @@ async function targetClient(db, accountId) {
   return customer;
 }
 
-async function adminAction(request, db, path, now, admin, sandbox) {
+async function adminAction(request, db, path, now, admin, paymentMode) {
   const parameters = new URL(request.url).searchParams;
   if (path === "GET /api/admin/accounts") {
     const filter = (parameters.get("q") || "").trim().toLowerCase();
@@ -180,7 +180,7 @@ async function adminAction(request, db, path, now, admin, sandbox) {
   }
   if (path === "GET /api/admin/customer") {
     const customer = await targetClient(db, parameters.get("accountId"));
-    return json(await customerDetails(db, customer, now, sandbox));
+    return json(await customerDetails(db, customer, now, paymentMode));
   }
   if (path === "POST /api/admin/accounts") {
     const { login } = await readJson(request);
@@ -290,7 +290,7 @@ export default {
         throw new HttpError(403, "Otwórz strefę klienta bezpośrednio w przeglądarce.");
       }
       if (path === "GET /api/ready") {
-        await env.DB.prepare("SELECT 1 FROM admin_activity LIMIT 1").first();
+        await env.DB.prepare("SELECT payment_mode FROM billing_orders WHERE 0 UNION ALL SELECT id FROM admin_activity WHERE 0").first();
         return json({ ready: true });
       }
       if (path === "POST /api/login") return await signIn(request, env, now);
@@ -309,23 +309,24 @@ export default {
           if (error instanceof HttpError && error.status === 401) return null;
           throw error;
         });
-        const subscription = billing.sandbox && account?.role === "client" ? await billingStatus(env.DB, account.id) : null;
+        const subscription = account?.role === "client" ? await billingStatus(env.DB, account.id, billing.mode) : null;
         return json({
           account: account ? { login: account.login, role: account.role } : null,
-          environment: env.PORTAL_ENVIRONMENT === "sandbox" ? "sandbox" : "public",
-          products: await productAccess(env.DB, account, now, billing.sandbox),
+          environment: billing.live ? "public" : "sandbox",
+          products: await productAccess(env.DB, account, now, billing.mode),
           checkout: { suite: billing.suite, invoice: billing.invoice },
-          canManageBilling: Boolean(subscription?.canManage),
+          ...(billing.offer ? { offer: billing.offer } : {}),
+          canManageBilling: billing.configured && Boolean(subscription?.canManage),
           subscription,
         });
       }
       const account = await currentAccount(request, env.DB, now);
       if (pathname.startsWith("/api/admin/")) {
         if (account.role !== "admin") throw new HttpError(403, "Ta funkcja wymaga uprawnień administratora.");
-        return await adminAction(request, env.DB, path, now, account, billing.sandbox);
+        return await adminAction(request, env.DB, path, now, account, billing.mode);
       }
       if (path === "POST /api/ecosystem/recovery-code") return await ecosystemIdentity(request, env, "recovery-code", account);
-      const products = await productAccess(env.DB, account, now, billing.sandbox);
+      const products = await productAccess(env.DB, account, now, billing.mode);
       const entitlement = products.datacleaner;
       const isCleaner = cleanerPage || pathname.startsWith("/cleaner/");
       const isInvoice = invoicePage || pathname.startsWith("/invoice/workspace/");
@@ -352,9 +353,11 @@ export default {
       }
       if (path === "POST /api/commerce/checkout" || path === "POST /api/commerce/portal") {
         if (account.role !== "client") throw new HttpError(403, "Customer accounts can use checkout.");
+        const { success } = await env.LOGIN_LIMIT.limit({ key: "commerce:" + account.id });
+        if (!success) throw new HttpError(429, "Odczekaj chwilę przed kolejną próbą.");
         if (path.endsWith("/portal")) return json(await openBillingPortal(env, account, origin));
-        const { plan } = await readJson(request);
-        return json(await beginCheckout(env, account, products, plan, origin, now));
+        const { plan, termsVersion } = await readJson(request);
+        return json(await beginCheckout(env, account, products, plan, origin, now, fetch, termsVersion));
       }
       if (path === "GET /api/account") {
         return json({ login: account.login, role: account.role, license: entitlement.active ?

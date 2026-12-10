@@ -1,3 +1,4 @@
+import { billingOrders } from "./billing.js";
 import { legacyLicense, productAccess } from "./products.js";
 
 const pageSize = 25;
@@ -34,19 +35,16 @@ export async function listCustomers(db, filter, page, now) {
   };
 }
 
-export async function customerDetails(db, account, now, sandbox) {
+export async function customerDetails(db, account, now, mode) {
   const [products, activity, billing] = await Promise.all([
-    productAccess(db, account, now, sandbox),
+    productAccess(db, account, now, mode),
     db.prepare(`
       SELECT admin_activity.action, admin_activity.product, admin_activity.expires_at, admin_activity.occurred_at,
         accounts.login AS actor
       FROM admin_activity JOIN accounts ON accounts.id = admin_activity.actor_id
       WHERE admin_activity.account_id = ? ORDER BY admin_activity.id DESC LIMIT 20
     `).bind(account.id).all(),
-    sandbox ? db.prepare(`
-      SELECT plan, state, amount, currency, created_at, payment_status, cancellation_scheduled, cancellation_at, subscription_id
-      FROM billing_orders WHERE account_id = ? ORDER BY created_at DESC LIMIT 10
-    `).bind(account.id).all() : { results: [] },
+    billingOrders(db, account.id, mode),
   ]);
   return {
     id: account.id, login: account.login, suspended: account.suspended_at !== null, products,
@@ -54,9 +52,9 @@ export async function customerDetails(db, account, now, sandbox) {
       action: entry.action, product: entry.product, expiresAt: entry.expires_at,
       at: entry.occurred_at, actor: entry.actor,
     })),
-    billing: billing.results.map((entry) => ({
+    billing: billing.map((entry) => ({
       plan: entry.plan, state: entry.state, amount: entry.amount, currency: entry.currency,
-      at: entry.created_at, paymentStatus: entry.payment_status, cancellationScheduled: Boolean(entry.cancellation_scheduled),
+      at: entry.created_at, paymentStatus: entry.paymentStatus, cancellationScheduled: Boolean(entry.cancellation_scheduled),
       cancellationAt: entry.cancellation_at, subscriptionId: entry.subscription_id,
     })),
   };
